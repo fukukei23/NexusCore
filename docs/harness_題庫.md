@@ -79,7 +79,7 @@
 - [ ] エラー診断: config/policy_rules.json と config/constitution.yaml の両方で定義されているルールを突合し、矛盾・重複する定義を列挙して報告する（修正はしない）
 - [ ] 設定・docs生成: docs/変更履歴.md と直近40コミット（2026-10-31以降）を突合し、未記載コミットを一覧化して報告する（修正はしない）
 - [ ] 設定・docs生成: docs/セキュリティベースライン.md の記載とコミット 0b35933a 実装後の現状（deny_paths強化・webhook fail-closed・認証付与）の一致・不一致を項目ごとに照合して報告する（修正はしない）
-- [ ] 設定・docs生成: docs/refactoring-backlog.md と現状実装を照合し、すでに解決済みと思われる項目を列挙して報告する（修正はしない）
+- [x] 設定・docs生成: docs/refactoring-backlog.md と現状実装を照合し、すでに解決済みと思われる項目を列挙して報告する（修正はしない）
 - [ ] 設定・docs生成: docs/トラブルシューティング.md の記載手順が現CLI実体（main_cli.py・Makefile・activate_venv.sh）と一致するかを検証し、陳腐化している記述を報告する（修正はしない）
 
 ## 手動用（書く系・ask承認込み・ふくけい付き添いで消化）
