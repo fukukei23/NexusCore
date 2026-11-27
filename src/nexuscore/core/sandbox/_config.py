@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterable
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
@@ -45,14 +47,24 @@ def _apply_resource_limits() -> None:
         logger.warning(f"Failed to apply resource limits: {e}")
 
 
-def _check_forbidden_modules(code: str) -> None:
-    """コード文字列内に危険なモジュールのインポートが含まれていないか検査する。"""
+def _check_forbidden_modules(
+    code: str, forbidden_modules: Iterable[str] | None = None
+) -> None:
+    """コード文字列内に危険なモジュールのインポートが含まれていないか検査する。
+
+    forbidden_modules 未指定時は既定集合（_FORBIDDEN_MODULE_NAMES）を使う=後方互換。
+    既知の制限: 文字列部分一致のため、cmd 中の引数（コミットメッセージ等）に
+    "import os" という文字列が含まれる場合も誤検知する。
+    """
     from nexuscore.core.errors import SandboxSecurityError
 
+    names = (
+        set(forbidden_modules) if forbidden_modules is not None else set(_FORBIDDEN_MODULE_NAMES)
+    )
     code_lower = code.lower()
     detected_modules = []
 
-    for module_name in _FORBIDDEN_MODULE_NAMES:
+    for module_name in names:
         patterns = [
             f"import {module_name}",
             f"from {module_name} import",
@@ -67,6 +79,45 @@ def _check_forbidden_modules(code: str) -> None:
         module_list = ", ".join(sorted(set(detected_modules)))
         logger.warning(f"Forbidden module usage detected: {module_list}")
         raise SandboxSecurityError(f"Forbidden module(s) detected in code: {module_list}")
+
+
+def is_forbidden_path(path: str, policy: dict[str, Any]) -> bool:
+    """パスが filesystem.forbidden_paths に該当するか判定する。
+
+    ディレクトリプレフィックス（/etc → /etc/passwd を含む）と
+    glob パターン（**/.env → 任意階層の .env）の 2 方式で照合する。
+    限界（段階1の既知制約）: symlink 辿りは normpath で拾えない=段階2候補。
+    """
+    patterns = policy.get("forbidden_paths", []) if isinstance(policy, dict) else []
+    if not patterns:
+        return False
+
+    p = str(path).strip()
+    if not p:
+        return False
+    p_norm = os.path.normpath(p)
+
+    for pat in patterns:
+        pat = str(pat)
+        if any(ch in pat for ch in "*?["):
+            # glob パターン: 正規化パス・生パスの両方で照合
+            if fnmatch(p_norm, pat) or fnmatch(p, pat):
+                return True
+        else:
+            # プレフィックス照合: 完全一致 or 「pat + /」で始まる
+            prefix = pat.rstrip("/") + "/"
+            if p_norm == pat or p_norm.startswith(prefix):
+                return True
+    return False
+
+
+def _repo_default_policy_path() -> str:
+    """リポジトリ内 config/sandbox_policy.yml の絶対パスを返す（見つからなければ空文字）。"""
+    for base in Path(__file__).resolve().parents:
+        candidate = base / "config" / "sandbox_policy.yml"
+        if candidate.is_file():
+            return str(candidate)
+    return ""
 
 
 def load_sandbox_policy(policy_path: str | None = None) -> dict[str, Any]:
@@ -108,7 +159,8 @@ def load_sandbox_policy(policy_path: str | None = None) -> dict[str, Any]:
 
     path = (
         policy_path
-        or os.getenv("NEXUSCORE_SANDBOX_POLICY", "sandbox_policy.yml")
+        or os.getenv("NEXUSCORE_SANDBOX_POLICY")
+        or _repo_default_policy_path()
         or "sandbox_policy.yml"
     )
     policy_file = Path(path)
