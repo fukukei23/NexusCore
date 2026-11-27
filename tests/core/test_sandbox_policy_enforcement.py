@@ -4,7 +4,7 @@ policy 値接続・forbidden_modules 呼び出し・forbidden_paths 検査の fa
 """
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -231,6 +231,129 @@ class TestRunInSandboxValidation:
         result = _run([sys.executable, "-c", "import subprocess"], timeout_sec=10)
         assert result.returncode == -1
         assert "Forbidden" in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# self-inspect 欠落修正（2026-11-27・coverage 91.18%→残欠対応）
+# ---------------------------------------------------------------------------
+
+class TestCoverageGaps:
+    def test_load_policy_unknown_top_level_key(self, tmp_path):
+        # YAML の未知トップレベルキーは default[key] = value でマージされる
+        custom = tmp_path / "p.yml"
+        custom.write_text("custom_section:\n  foo: bar\n", encoding="utf-8")
+        policy = load_sandbox_policy(str(custom))
+        assert policy["custom_section"] == {"foo": "bar"}
+
+    def test_load_policy_broken_yaml_returns_default(self, tmp_path):
+        # YAML破損時はデフォルトへフォールバック（except経路・デフォルトの forbidden_paths と突合）
+        broken = tmp_path / "broken.yml"
+        broken.write_text("filesystem: [unclosed\n  - bad", encoding="utf-8")
+        policy = load_sandbox_policy(str(broken))
+        assert policy["filesystem"]["forbidden_paths"] == ["/", "/etc", "/var", "/home"]
+
+    def test_is_forbidden_path_non_dict_policy(self):
+        # policy が dict でない場合は patterns 取得前に False（isinstance分岐）
+        assert is_forbidden_path("/etc", None) is False
+        assert is_forbidden_path("/etc", "not-a-dict") is False
+
+    def test_load_policy_non_dict_value_replaces_default(self, tmp_path):
+        # 既知キーでも value が非dictなら default[key] = value で置換される
+        custom = tmp_path / "p.yml"
+        custom.write_text("logging: simple-string\n", encoding="utf-8")
+        policy = load_sandbox_policy(str(custom))
+        assert policy["logging"] == "simple-string"
+
+    def test_load_policy_non_dict_data_returns_default(self, tmp_path):
+        # YAML トップレベルが非dict（配列等）ならデフォルトをそのまま返す
+        custom = tmp_path / "p.yml"
+        custom.write_text("- a\n- b\n", encoding="utf-8")
+        policy = load_sandbox_policy(str(custom))
+        assert policy["filesystem"]["forbidden_paths"] == ["/", "/etc", "/var", "/home"]
+
+    def test_check_forbidden_modules_empty_list(self):
+        # 空リスト指定なら何も検知しない
+        _check_forbidden_modules("import os", forbidden_modules=[])
+
+    def test_run_in_sandbox_timeout_no_retry(self):
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        policy = _exec_policy()
+        policy["resource_limits"]["wall_time_seconds"] = 60
+        ex = SandboxExecutor(policy=policy)
+        import subprocess as sp
+
+        with patch(
+            "nexuscore.core.sandbox_executor.subprocess.run",
+            side_effect=sp.TimeoutExpired(cmd="x", timeout=1),
+        ):
+            result = ex.run_in_sandbox(
+                [sys.executable, "-c", "print('x')"], retry_on_errors=False
+            )
+        assert result.returncode == -1
+        assert result.timed_out is True
+        assert "Timeout after" in result.stderr
+
+    def test_run_in_sandbox_retry_then_success(self):
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        policy = _exec_policy()
+        policy["retry_policy"] = {"max_retries": 2}
+        ex = SandboxExecutor(policy=policy)
+
+        calls = {"n": 0}
+
+        def _flaky(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError("connection refused")
+            return MagicMock(returncode=0, stdout="ok", stderr="")
+
+        with patch("nexuscore.core.sandbox_executor.subprocess.run", side_effect=_flaky):
+            result = ex.run_in_sandbox([sys.executable, "-c", "print('ok')"])
+        assert result.returncode == 0
+        assert calls["n"] == 2
+
+    def test_run_in_sandbox_max_retries_exceeded(self):
+        # 実測: 最終attemptはループ内のreturn（stderr=例外メッセージ）で出るため
+        # "Max retries exceeded" の最終returnは到達不能（防御的残骸・self-inspect 2026-11-27実測）
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        policy = _exec_policy()
+        policy["retry_policy"] = {"max_retries": 1}
+        ex = SandboxExecutor(policy=policy)
+        with patch(
+            "nexuscore.core.sandbox_executor.subprocess.run",
+            side_effect=OSError("connection refused"),
+        ):
+            result = ex.run_in_sandbox([sys.executable, "-c", "print('x')"])
+        assert result.returncode == -1
+        assert "connection refused" in result.stderr
+
+    def test_classify_exception_default(self):
+        from nexuscore.core.sandbox_executor import SandboxExceptionType, SandboxExecutor
+
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex._classify_exception(Exception("weird-unclassified-thing"))
+        assert result == SandboxExceptionType.EXECUTION_ERROR
+
+    def test_log_sandbox_error_import_error_silent(self):
+        # logging_service の import 失敗でも例外を出さない（except ImportError: return）
+        import builtins
+
+        from nexuscore.core.sandbox_executor import SandboxExceptionType, SandboxExecutor
+
+        ex = SandboxExecutor(policy=_exec_policy())
+        real_import = builtins.__import__
+
+        def fake_import(name, *args, **kwargs):
+            if name == "nexuscore.webapp.logging_service":
+                raise ImportError("simulated")
+            return real_import(name, *args, **kwargs)
+
+        with patch("builtins.__import__", side_effect=fake_import):
+            ex._log_sandbox_error(None, SandboxExceptionType.EXECUTION_ERROR, "msg")
+        # 例外が出ないことだけが主張
 
     def test_executor_default_policy_loads_repo_config(self):
         from nexuscore.core.sandbox_executor import SandboxExecutor
