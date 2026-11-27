@@ -83,7 +83,6 @@ class SandboxExecutor:
         from nexuscore.core.errors import SandboxSecurityError
 
         timeout = timeout_sec or self.default_timeout_sec
-        last_exception: Exception | None = None
 
         # 事前ポリシー検査（fail-closed・リトライなし=既存 SandboxSecurityError 挙動に準拠）
         try:
@@ -105,24 +104,19 @@ class SandboxExecutor:
                 result = self._execute_once(cmd, timeout, cwd, env)
                 return result
 
-            except subprocess.TimeoutExpired as e:
-                last_exception = e
+            except subprocess.TimeoutExpired:
+                # timeout はリトライしない（即 return・⑦明文化・段階1からの挙動変更なし）
+                # policy retryable_errors は現状未接続（timeout リトライの接続は段階2b候補）
                 exception_type = SandboxExceptionType.TIMEOUT
                 self._log_sandbox_error(
                     None, exception_type, "Sandbox timed out", {"cmd": cmd, "timeout": timeout}
                 )
-                if not retry_on_errors or attempt >= self.max_retries:
-                    return SandboxResult(
-                        stdout="", stderr=f"Timeout after {timeout} seconds",
-                        returncode=-1, timed_out=True, exception_type=exception_type,
-                    )
                 return SandboxResult(
                     stdout="", stderr=f"Timeout after {timeout} seconds",
                     returncode=-1, timed_out=True, exception_type=exception_type,
                 )
 
             except Exception as e:  # noqa: BLE001 — sandbox error classification after specific TimeoutExpired catch
-                last_exception = e
                 exception_type = self._classify_exception(e)
 
                 from nexuscore.core.errors import SandboxSecurityError
@@ -158,11 +152,6 @@ class SandboxExecutor:
                 return SandboxResult(
                     stdout="", stderr=str(e), returncode=-1, exception_type=exception_type,
                 )
-
-        return SandboxResult(
-            stdout="", stderr=f"Max retries exceeded: {last_exception}",
-            returncode=-1, exception_type=SandboxExceptionType.EXECUTION_ERROR,
-        )
 
     def _validate_before_run(self, cmd: list[str], cwd: str | Path | None) -> None:
         """実行前のポリシー検査（forbidden_modules・cwd/cmd内 forbidden_paths）。fail-closed。
@@ -266,9 +255,6 @@ class SandboxExecutor:
 
         if any(keyword in error_msg for keyword in ["connection", "network", "timeout", "dns"]):
             return SandboxExceptionType.NETWORK_ERROR
-
-        if "timeout" in error_msg:
-            return SandboxExceptionType.TIMEOUT
 
         return SandboxExceptionType.EXECUTION_ERROR
 

@@ -609,3 +609,23 @@ class TestEnforceResourceLimits:
 
         ex = SandboxExecutor(policy={})
         assert ex.enforce_resource_limits is True
+
+
+# ---------------------------------------------------------------------------
+# 段階2a Task 6: timeout リトライ不能構造の明文化（挙動固定・⑦）
+# ---------------------------------------------------------------------------
+
+class TestTimeoutNoRetry:
+    def test_timeout_returns_immediately_without_retry(self):
+        # timeout はリトライしない（⑦明文化・挙動は段階1から変更しない）
+        from nexuscore.core.sandbox_executor import SandboxExceptionType, SandboxExecutor
+
+        ex = SandboxExecutor(policy=_exec_policy())
+        with patch("nexuscore.core.sandbox_executor.time.sleep") as mock_sleep:
+            result = ex.run_in_sandbox(
+                [sys.executable, "-c", "import time; time.sleep(30)"], timeout_sec=1
+            )
+        assert result.timed_out is True
+        assert result.returncode == -1
+        assert result.exception_type == SandboxExceptionType.TIMEOUT
+        mock_sleep.assert_not_called()
