@@ -201,6 +201,9 @@ def build_sandbox_env(env: dict | None, policy: dict[str, Any]) -> dict:
             removed.append(str(key))
             continue
         filtered[str(key)] = value
+    # src/sitecustomize.py が起動時に .env を load_dotenv する裏口を塞ぐ
+    # （子が PYTHONPATH 経由で src を拾うと env フィルタを迂回して secret を再取得する・2026-11-28 実測）
+    filtered["NEXUS_SANDBOX_CHILD"] = "1"
     if removed:
         logger.debug(f"Sanitized {len(removed)} env var(s) out of sandbox child: {sorted(removed)}")
     return filtered

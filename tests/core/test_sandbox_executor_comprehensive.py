@@ -237,7 +237,7 @@ class TestRunInSandbox:
 
     @patch("nexuscore.core.sandbox_executor.subprocess.run")
     def test_run_in_sandbox_with_env(self, mock_run):
-        """環境変数指定"""
+        """環境変数指定（段階2a: build_sandbox_env 経由で secret 除去+NEXUS_SANDBOX_CHILD 注入される）"""
         mock_result = Mock(stdout="", stderr="", returncode=0)
         mock_run.return_value = mock_result
 
@@ -246,7 +246,11 @@ class TestRunInSandbox:
         executor.run_in_sandbox(["env"], env=custom_env)
 
         mock_run.assert_called_once()
-        assert mock_run.call_args[1]["env"] == custom_env
+        passed_env = mock_run.call_args[1]["env"]
+        # 指定envは温存される
+        assert passed_env["TEST_VAR"] == "value"
+        # sandbox子マーカーは注入される（sitecustomize 裏口ガード用）
+        assert passed_env["NEXUS_SANDBOX_CHILD"] == "1"
 
     @patch("nexuscore.core.sandbox_executor.subprocess.run")
     @patch("nexuscore.core.sandbox_executor.time.sleep")

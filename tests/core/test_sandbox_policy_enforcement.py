@@ -501,6 +501,32 @@ class TestEnvSanitization:
         assert result.returncode == 0
         assert "PP=/x/y" in result.stdout
 
+    def test_build_env_injects_sandbox_child_marker(self):
+        # sitecustomize 裏口ガード用フラグを子へ注入する
+        from nexuscore.core.sandbox._config import build_sandbox_env
+
+        env = build_sandbox_env(None, _exec_policy())
+        assert env["NEXUS_SANDBOX_CHILD"] == "1"
+
+    def test_child_skips_dotenv_even_with_absolute_pythonpath(self, monkeypatch, tmp_path):
+        # sitecustomize 裏口の回帰テスト: 親が PYTHONPATH を絶対パス化しても
+        # 子は .env を load_dotenv しない（NEXUS_SANDBOX_CHILD=1 で起動フックを停止・2026-11-28 実測）
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        repo_src = str(REPO_ROOT / "src")
+        monkeypatch.setenv("PYTHONPATH", repo_src)
+        probe = self._write_probe(
+            tmp_path,
+            "import os\n"
+            "ks=sorted(k for k in os.environ if any(h in k.upper() for h in "
+            "('API_KEY','APIKEY','TOKEN','SECRET','PASSWORD','PASSWD','PRIVATE_KEY','CREDENTIAL')))\n"
+            "print('LEAKED=' + ','.join(ks))\n",
+        )
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox([sys.executable, str(probe)], cwd=str(tmp_path), timeout_sec=15)
+        assert result.returncode == 0
+        assert result.stdout.strip() == "LEAKED="
+
     def test_redact_list_synced_between_yml_and_default(self):
         # 乖離解消の固定テスト: yml 読込結果の redact_env_vars は4キー集合と一致する
         from nexuscore.core.sandbox_executor import SandboxExecutor
