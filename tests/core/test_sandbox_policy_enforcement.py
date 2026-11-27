@@ -561,3 +561,51 @@ class TestExpanduserPolicy:
         monkeypatch.setenv("NEXUSCORE_SANDBOX_POLICY", "/nonexistent/nope.yml")
         policy = load_sandbox_policy()
         assert os.path.expanduser("~/.ssh") in policy["filesystem"]["forbidden_paths"]
+
+
+# ---------------------------------------------------------------------------
+# 段階2a Task 5: setrlimit 失敗時 fail-closed（enforce_resource_limits）
+# ---------------------------------------------------------------------------
+
+class TestEnforceResourceLimits:
+    def _policy_with(self, enforce: bool) -> dict:
+        p = _exec_policy()
+        p["resource_limits"] = {
+            "cpu_time_seconds": 30, "wall_time_seconds": 60,
+            "memory_mb": 1024, "enforce_resource_limits": enforce,
+        }
+        return p
+
+    def test_setrlimit_failure_fails_closed(self):
+        import nexuscore.core.sandbox._config as cfg
+
+        def boom(*args, **kwargs):
+            raise OSError("rlimit denied")
+
+        with patch.object(cfg.resource, "setrlimit", boom):
+            from nexuscore.core.sandbox_executor import SandboxExecutor
+
+            ex = SandboxExecutor(policy=self._policy_with(enforce=True))
+            result = ex.run_in_sandbox([sys.executable, "-c", "print('x')"], timeout_sec=15)
+        assert result.returncode == -1
+        assert result.stdout == ""
+
+    def test_setrlimit_failure_warns_only_when_not_enforced(self):
+        import nexuscore.core.sandbox._config as cfg
+
+        def boom(*args, **kwargs):
+            raise OSError("rlimit denied")
+
+        with patch.object(cfg.resource, "setrlimit", boom):
+            from nexuscore.core.sandbox_executor import SandboxExecutor
+
+            ex = SandboxExecutor(policy=self._policy_with(enforce=False))
+            result = ex.run_in_sandbox([sys.executable, "-c", "print('warned')"], timeout_sec=15)
+        assert result.returncode == 0
+        assert "warned" in result.stdout
+
+    def test_policy_defaults_enforce_true(self):
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        ex = SandboxExecutor(policy={})
+        assert ex.enforce_resource_limits is True

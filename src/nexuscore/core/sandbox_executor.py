@@ -67,6 +67,9 @@ class SandboxExecutor:
         self._forbidden_modules = list(
             self.policy.get("python_runtime", {}).get("forbidden_modules", [])
         )
+        self.enforce_resource_limits = bool(
+            resource_limits.get("enforce_resource_limits", True)
+        )
 
     def run_in_sandbox(
         self,
@@ -205,6 +208,7 @@ class SandboxExecutor:
                     _apply_resource_limits,
                     memory_mb=self.memory_mb,
                     cpu_time_sec=self.cpu_time_sec,
+                    enforce=self.enforce_resource_limits,
                 )
 
             result = subprocess.run(

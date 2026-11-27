@@ -40,11 +40,13 @@ _SECRET_ENV_HINTS = (
 
 
 def _apply_resource_limits(
-    memory_mb: int | None = None, cpu_time_sec: int | None = None
+    memory_mb: int | None = None, cpu_time_sec: int | None = None, enforce: bool = False
 ) -> None:
     """サンドボックス実行時のリソース制限を適用する（POSIXのみ）。
 
     policy 値を引数で受け取り・未指定時は環境変数/既定値にフォールバックする。
+    enforce=True の場合、setrlimit 失敗は例外として再送出する（⑧fail-closed・段階2a）。
+    enforce=False の場合は従来どおり警告のみで続行する（制限環境での運用継続用）。
     """
     if os.name != "posix":
         return
@@ -66,6 +68,8 @@ def _apply_resource_limits(
             f"Applied resource limits: memory={effective_memory_mb}MB, cpu_time={effective_cpu_sec}s"
         )
     except (OSError, ValueError) as e:
+        if enforce:
+            raise
         logger.warning(f"Failed to apply resource limits: {e}")
 
 
@@ -210,6 +214,7 @@ def load_sandbox_policy(policy_path: str | None = None) -> dict[str, Any]:
             "wall_time_seconds": 60,
             "memory_mb": 1024,
             "disk_write_mb": 100,
+            "enforce_resource_limits": True,
         },
         "retry_policy": {
             "max_retries": 1,

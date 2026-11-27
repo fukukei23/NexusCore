@@ -8,6 +8,7 @@ resource_limits:
   wall_time_seconds: 60         # 実時間のタイムアウト
   memory_mb: 1024               # 最大メモリ使用量
   disk_write_mb: 100            # 一時ディスク書き込み上限（段階1では未接続・将来拡張）
+  enforce_resource_limits: true # setrlimit 失敗時に例外で実行を止める（⑧fail-closed・段階2a）
 
 network:
   enabled: false                # 段階1では未接続（LLM API 通信を死なせる恐れ・段階2で判断）
