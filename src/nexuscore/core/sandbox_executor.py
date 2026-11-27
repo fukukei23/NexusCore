@@ -12,6 +12,7 @@ from typing import Any
 from nexuscore.core.sandbox._config import (
     _apply_resource_limits,
     _check_forbidden_modules,
+    build_sandbox_env,
     cmd_path_candidates,
     is_forbidden_path,
     load_sandbox_policy,
@@ -208,7 +209,7 @@ class SandboxExecutor:
 
             result = subprocess.run(
                 cmd, capture_output=True, text=True, timeout=timeout_sec,
-                cwd=cwd, env=env, preexec_fn=preexec_fn,
+                cwd=cwd, env=build_sandbox_env(env, self.policy), preexec_fn=preexec_fn,
             )
 
             execution_time = time.time() - start_time

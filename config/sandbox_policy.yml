@@ -57,6 +57,9 @@ retry_policy:
 logging:
   level: "INFO"
   redact_env_vars:
-    # 段階1では未接続（MLR 2026-11-27 GLM#4採用・env継承は段階2タスクで実装予定）
+    # build_sandbox_env で実際に除去する明示リスト+secret系キー名パターン照合（段階2a・①）
+    # default 側と同値を維持する（乖離防止・or2#2 同型事故の再発防止）
     - "OPENAI_API_KEY"
     - "GITHUB_TOKEN"
+    - "GLM_API_KEY"
+    - "MINIMAX_API_KEY"

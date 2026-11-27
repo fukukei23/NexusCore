@@ -25,6 +25,19 @@ _CPU_TIME_LIMIT_SEC = int(os.getenv("NEXUS_SANDBOX_CPU_SEC", "30"))
 
 _FORBIDDEN_MODULE_NAMES = {"os", "subprocess", "shutil", "socket", "pathlib"}
 
+# env キー名に含まれていたら secret とみなすヒント語（大文字小文字を区別しない部分一致・①env継承サニタイズ）
+# 過剰除去方向が安全側のため意図的に広い照合（例: AWS_SECRET_ACCESS_KEY は SECRET で捕捉）
+_SECRET_ENV_HINTS = (
+    "API_KEY",
+    "APIKEY",
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "PRIVATE_KEY",
+    "CREDENTIAL",
+)
+
 
 def _apply_resource_limits(
     memory_mb: int | None = None, cpu_time_sec: int | None = None
@@ -158,6 +171,30 @@ def _repo_default_policy_path() -> str:
     return ""
 
 
+def build_sandbox_env(env: dict | None, policy: dict[str, Any]) -> dict:
+    """子プロセスへ渡す環境変数を組み立てる（①env継承サニタイズ・段階2a）。
+
+    env=None の場合は親プロセスの環境をコピーした上で secret 系キーを除去する。
+    env を明示指定した場合も同様に除去する（sandbox 不変条件: 子に secret を渡さない）。
+    除去対象: logging.redact_env_vars の明示リスト + キー名に secret 系ヒント語を
+    含むもの（部分一致・キー名のみ判定し値は一切ログに出さない）。
+    """
+    source = dict(os.environ) if env is None else dict(env)
+    redact_raw = policy.get("logging", {}).get("redact_env_vars", []) or []
+    redact_upper = {str(k).upper() for k in redact_raw}
+    filtered: dict[str, str] = {}
+    removed: list[str] = []
+    for key, value in source.items():
+        upper = str(key).upper()
+        if upper in redact_upper or any(h in upper for h in _SECRET_ENV_HINTS):
+            removed.append(str(key))
+            continue
+        filtered[str(key)] = value
+    if removed:
+        logger.debug(f"Sanitized {len(removed)} env var(s) out of sandbox child: {sorted(removed)}")
+    return filtered
+
+
 def load_sandbox_policy(policy_path: str | None = None) -> dict[str, Any]:
     """sandbox_policy.yml を読み込んで辞書として返す。見つからない場合はデフォルト。"""
     default: dict[str, Any] = {
@@ -205,7 +242,8 @@ def load_sandbox_policy(policy_path: str | None = None) -> dict[str, Any]:
         },
         "logging": {
             "level": "INFO",
-            "redact_env_vars": ["GLM_API_KEY", "MINIMAX_API_KEY", "GITHUB_TOKEN"],
+            # yml と同値へ同期（redact 乖離解消・2026-11-28）
+            "redact_env_vars": ["OPENAI_API_KEY", "GITHUB_TOKEN", "GLM_API_KEY", "MINIMAX_API_KEY"],
         },
     }
 

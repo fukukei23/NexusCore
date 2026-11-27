@@ -440,3 +440,71 @@ class TestCmdPathValidation:
         )
         assert result.returncode in (0, 1, 5)  # pytest rc・-1(SecurityError)ではない
         assert result.exception_type is None
+
+
+# ---------------------------------------------------------------------------
+# 段階2a Task 2: env継承サニタイズ（APIキー全見え対策）
+# ---------------------------------------------------------------------------
+
+class TestEnvSanitization:
+    @staticmethod
+    def _write_probe(tmp_path, body: str):
+        # プローブはファイル経由で実行する（-c インラインだと os import が
+        # forbidden_modules 検査に遮断されるため・cmd 文字列には os が出ない形にする）
+        probe = tmp_path / "_probe_env.py"
+        probe.write_text(body, encoding="utf-8")
+        return probe
+
+    def test_child_env_has_no_secret_keys(self, monkeypatch, tmp_path):
+        # 子プロセスの os.environ に secret 系キーが1つも無いことを直接証明する
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        monkeypatch.setenv("FAKE_API_KEY", "x")
+        monkeypatch.setenv("GITHUB_TOKEN", "y")
+        probe = self._write_probe(
+            tmp_path,
+            "import os\n"
+            "ks=sorted(k for k in os.environ if any(h in k.upper() for h in "
+            "('API_KEY','APIKEY','TOKEN','SECRET','PASSWORD','PASSWD','PRIVATE_KEY','CREDENTIAL')))\n"
+            "print('LEAKED=' + ','.join(ks))\n",
+        )
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox([sys.executable, str(probe)], cwd=str(tmp_path), timeout_sec=15)
+        assert result.returncode == 0
+        assert result.stdout.strip() == "LEAKED="
+
+    def test_explicit_env_also_sanitized(self, tmp_path):
+        # env を明示指定した場合も secret キーは除去する（sandbox 不変条件）
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        probe = self._write_probe(
+            tmp_path, "import os\nprint('HAS_KEY=' + str('MY_API_KEY' in os.environ))\n"
+        )
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox(
+            [sys.executable, str(probe)],
+            cwd=str(tmp_path), env={"MY_API_KEY": "x", "PATH": "/usr/bin:/bin"}, timeout_sec=15,
+        )
+        assert result.returncode == 0
+        assert "HAS_KEY=False" in result.stdout
+
+    def test_pythonpath_survives_for_pytest(self, monkeypatch, tmp_path):
+        # PYTHONPATH は pytest 子に必須（crontab が export PYTHONPATH=src している実測）
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        monkeypatch.setenv("PYTHONPATH", "/x/y")
+        probe = self._write_probe(
+            tmp_path, "import os\nprint('PP=' + str(os.environ.get('PYTHONPATH')))\n"
+        )
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox([sys.executable, str(probe)], cwd=str(tmp_path), timeout_sec=15)
+        assert result.returncode == 0
+        assert "PP=/x/y" in result.stdout
+
+    def test_redact_list_synced_between_yml_and_default(self):
+        # 乖離解消の固定テスト: yml 読込結果の redact_env_vars は4キー集合と一致する
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        ex = SandboxExecutor()
+        keys = set(ex.policy.get("logging", {}).get("redact_env_vars", []))
+        assert keys == {"OPENAI_API_KEY", "GITHUB_TOKEN", "GLM_API_KEY", "MINIMAX_API_KEY"}
