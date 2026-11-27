@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import enum
+import functools
 import logging
 import subprocess
 import time
@@ -10,6 +11,8 @@ from typing import Any
 
 from nexuscore.core.sandbox._config import (
     _apply_resource_limits,
+    _check_forbidden_modules,
+    is_forbidden_path,
     load_sandbox_policy,
 )
 
@@ -56,6 +59,12 @@ class SandboxExecutor:
         self.default_timeout_sec = resource_limits.get("wall_time_seconds", default_timeout_sec)
         self.max_retries = retry_policy.get("max_retries", max_retries)
         self.retry_delay_sec = retry_delay_sec
+        self.memory_mb = resource_limits.get("memory_mb")
+        self.cpu_time_sec = resource_limits.get("cpu_time_seconds")
+        self._filesystem_policy = self.policy.get("filesystem", {})
+        self._forbidden_modules = list(
+            self.policy.get("python_runtime", {}).get("forbidden_modules", [])
+        )
 
     def run_in_sandbox(
         self,
@@ -66,8 +75,25 @@ class SandboxExecutor:
         retry_on_errors: bool = True,
     ) -> SandboxResult:
         """サンドボックスでコマンドを実行。"""
+        from nexuscore.core.errors import SandboxSecurityError
+
         timeout = timeout_sec or self.default_timeout_sec
         last_exception: Exception | None = None
+
+        # 事前ポリシー検査（fail-closed・リトライなし=既存 SandboxSecurityError 挙動に準拠）
+        try:
+            self._validate_before_run(cmd, cwd)
+        except SandboxSecurityError as e:
+            self._log_sandbox_error(
+                None,
+                SandboxExceptionType.EXECUTION_ERROR,
+                f"Sandbox security violation: {str(e)[:200]}",
+                {"cmd": cmd},
+            )
+            return SandboxResult(
+                stdout="", stderr=str(e), returncode=-1,
+                exception_type=SandboxExceptionType.EXECUTION_ERROR,
+            )
 
         for attempt in range(self.max_retries + 1):
             try:
@@ -133,6 +159,21 @@ class SandboxExecutor:
             returncode=-1, exception_type=SandboxExceptionType.EXECUTION_ERROR,
         )
 
+    def _validate_before_run(self, cmd: list[str], cwd: str | Path | None) -> None:
+        """実行前のポリシー検査（forbidden_modules・cwd forbidden_paths）。fail-closed。
+
+        cmd は全体を結合して文字列検査する（python -c のインラインコードを捕捉）。
+        cwd は is_forbidden_path で照合する。
+        """
+        from nexuscore.core.errors import SandboxSecurityError
+
+        joined_cmd = " ".join(str(c) for c in cmd)
+        _check_forbidden_modules(joined_cmd, forbidden_modules=self._forbidden_modules)
+
+        if cwd is not None and is_forbidden_path(str(cwd), self._filesystem_policy):
+            logger.warning(f"Forbidden sandbox cwd detected: {cwd}")
+            raise SandboxSecurityError(f"Forbidden sandbox cwd: {cwd}")
+
     def _execute_once(
         self,
         cmd: list[str],
@@ -148,7 +189,12 @@ class SandboxExecutor:
         try:
             preexec_fn = None
             if os.name == "posix":
-                preexec_fn = _apply_resource_limits
+                # policy 値（memory_mb・cpu_time_sec）を渡す・preexec_fn は引数なし callable である必要があるため partial
+                preexec_fn = functools.partial(
+                    _apply_resource_limits,
+                    memory_mb=self.memory_mb,
+                    cpu_time_sec=self.cpu_time_sec,
+                )
 
             result = subprocess.run(
                 cmd, capture_output=True, text=True, timeout=timeout_sec,

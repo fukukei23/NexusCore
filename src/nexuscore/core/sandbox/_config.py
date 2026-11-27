@@ -25,8 +25,13 @@ _CPU_TIME_LIMIT_SEC = int(os.getenv("NEXUS_SANDBOX_CPU_SEC", "30"))
 _FORBIDDEN_MODULE_NAMES = {"os", "subprocess", "shutil", "socket", "pathlib"}
 
 
-def _apply_resource_limits() -> None:
-    """サンドボックス実行時のリソース制限を適用する（POSIXのみ）。"""
+def _apply_resource_limits(
+    memory_mb: int | None = None, cpu_time_sec: int | None = None
+) -> None:
+    """サンドボックス実行時のリソース制限を適用する（POSIXのみ）。
+
+    policy 値を引数で受け取り・未指定時は環境変数/既定値にフォールバックする。
+    """
     if os.name != "posix":
         return
 
@@ -34,14 +39,17 @@ def _apply_resource_limits() -> None:
         logger.debug("resource module is not available. Skipping resource limits.")
         return
 
+    effective_memory_mb = memory_mb if memory_mb is not None else _MEMORY_LIMIT_MB
+    effective_cpu_sec = cpu_time_sec if cpu_time_sec is not None else _CPU_TIME_LIMIT_SEC
+
     try:
-        memory_limit_bytes = _MEMORY_LIMIT_MB * 1024 * 1024
+        memory_limit_bytes = effective_memory_mb * 1024 * 1024
         resource.setrlimit(resource.RLIMIT_AS, (memory_limit_bytes, memory_limit_bytes))
 
-        resource.setrlimit(resource.RLIMIT_CPU, (_CPU_TIME_LIMIT_SEC, _CPU_TIME_LIMIT_SEC))
+        resource.setrlimit(resource.RLIMIT_CPU, (effective_cpu_sec, effective_cpu_sec))
 
         logger.debug(
-            f"Applied resource limits: memory={_MEMORY_LIMIT_MB}MB, cpu_time={_CPU_TIME_LIMIT_SEC}s"
+            f"Applied resource limits: memory={effective_memory_mb}MB, cpu_time={effective_cpu_sec}s"
         )
     except (OSError, ValueError) as e:
         logger.warning(f"Failed to apply resource limits: {e}")

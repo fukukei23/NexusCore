@@ -4,6 +4,7 @@ CR-003: サンドボックス実行の最低限のセキュリティ強化テス
 リソース制限と危険モジュール検出のテスト。
 """
 
+import functools
 import os
 from unittest.mock import MagicMock, patch
 
@@ -162,11 +163,13 @@ def test_sandbox_applies_resource_limits_before_execution(monkeypatch, executor)
 
         executor.run_in_sandbox(["python", "-c", "print('hello')"])
 
-        # preexec_fn が設定されていることを確認
+        # preexec_fn が設定されていることを確認（2026-11-27 A′案段階1: policy値をpartialで束縛する仕様に更新）
         assert mock_run.called
         call_kwargs = mock_run.call_args[1]
         assert "preexec_fn" in call_kwargs
-        assert call_kwargs["preexec_fn"] is _apply_resource_limits
+        pre = call_kwargs["preexec_fn"]
+        assert isinstance(pre, functools.partial)
+        assert pre.func is _apply_resource_limits
 
 
 def test_sandbox_no_preexec_fn_on_non_posix(monkeypatch, executor):

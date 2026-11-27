@@ -2,7 +2,9 @@
 
 policy 値接続・forbidden_modules 呼び出し・forbidden_paths 検査の fail-closed 動作を検証する。
 """
+import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -116,3 +118,124 @@ class TestIsForbiddenPath:
 
     def test_empty_string_false(self):
         assert is_forbidden_path("", {"forbidden_paths": FP}) is False
+
+
+# ---------------------------------------------------------------------------
+# Task 5: SandboxExecutor policy 値接続（memory/cpu）
+# ---------------------------------------------------------------------------
+
+def _exec_policy() -> dict:
+    return {
+        "resource_limits": {"cpu_time_seconds": 30, "wall_time_seconds": 60, "memory_mb": 1024},
+        "retry_policy": {"max_retries": 1},
+        "filesystem": {"forbidden_paths": ["/etc"]},
+        "python_runtime": {"forbidden_modules": ["os", "subprocess"]},
+    }
+
+
+class TestExecutorPolicyWiring:
+    def test_executor_reads_policy_limits(self):
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        ex = SandboxExecutor(policy=_exec_policy())
+        assert ex.memory_mb == 1024
+        assert ex.cpu_time_sec == 30
+
+    def test_resource_limits_receive_policy_values(self):
+        # preexec_fn は子プロセス内で実行されるため親の captured に反映されない=
+        # subprocess.run をモックし・partial に束縛された policy 値を検査する
+        from unittest.mock import MagicMock
+
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        mock_result = MagicMock()
+        mock_result.stdout = "output"
+        mock_result.stderr = ""
+        mock_result.returncode = 0
+
+        with patch("nexuscore.core.sandbox_executor.subprocess.run") as mock_run:
+            mock_run.return_value = mock_result
+            ex = SandboxExecutor(policy=_exec_policy())
+            ex.run_in_sandbox([sys.executable, "-c", "print('ok')"], timeout_sec=10)
+
+        pre = mock_run.call_args.kwargs["preexec_fn"]
+        assert pre.keywords["memory_mb"] == 1024
+        assert pre.keywords["cpu_time_sec"] == 30
+
+    def test_executor_default_policy_loads_repo_config(self):
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        # policy 未指定時: repo config が読まれ・/home 全面禁止が無いこと
+        ex = SandboxExecutor()
+        assert "/home" not in ex._filesystem_policy.get("forbidden_paths", [])
+        assert "pathlib" in ex._forbidden_modules
+
+
+# ---------------------------------------------------------------------------
+# Task 6: run_in_sandbox 事前検査（fail-closed）
+# ---------------------------------------------------------------------------
+
+class TestRunInSandboxValidation:
+    def test_reject_forbidden_module_cmd(self):
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox([sys.executable, "-c", "import os"], timeout_sec=10)
+        assert result.returncode == -1
+        assert "Forbidden" in result.stderr
+        assert result.exception_type is not None
+
+    def test_reject_forbidden_cwd(self):
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox([sys.executable, "-c", "print('x')"], cwd="/etc")
+        assert result.returncode == -1
+        assert "Forbidden" in result.stderr
+
+    def test_allow_project_cwd_runs(self, tmp_path):
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox(
+            [sys.executable, "-c", "print('ok')"], cwd=str(tmp_path), timeout_sec=15
+        )
+        assert result.returncode == 0
+        assert "ok" in result.stdout
+
+    def test_no_retry_on_security_error(self):
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        # セキュリティ違反はリトライしない（time.sleep が呼ばれない）
+        ex = SandboxExecutor(policy=_exec_policy())
+        with patch("nexuscore.core.sandbox_executor.time.sleep") as mock_sleep:
+            result = ex.run_in_sandbox([sys.executable, "-c", "import os"])
+        assert result.returncode == -1
+        mock_sleep.assert_not_called()
+
+    def test_cwd_none_skips_path_check(self):
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        # cwd 未指定時はパス検査をスキップして正常実行できる
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox(
+            [sys.executable, "-c", "print('nocwd')"], timeout_sec=15
+        )
+        assert result.returncode == 0
+        assert "nocwd" in result.stdout
+
+    def test_module_level_function_rejects_too(self):
+        # 簡易インターフェース run_in_sandbox() も同じ検査を通ること
+        from nexuscore.core.sandbox_executor import run_in_sandbox as _run
+
+        result = _run([sys.executable, "-c", "import subprocess"], timeout_sec=10)
+        assert result.returncode == -1
+        assert "Forbidden" in result.stderr
+
+    def test_executor_default_policy_loads_repo_config(self):
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        # policy 未指定時: repo config が読まれ・/home 全面禁止が無いこと
+        ex = SandboxExecutor()
+        assert "/home" not in ex._filesystem_policy.get("forbidden_paths", [])
+        assert "pathlib" in ex._forbidden_modules
