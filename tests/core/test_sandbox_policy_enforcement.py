@@ -540,3 +540,24 @@ class TestSymlinkTraversal:
         result = ex.run_in_sandbox([sys.executable, "-c", "print('x')"], cwd=str(link))
         assert result.returncode == -1
         assert "Forbidden" in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# 段階2a Task 4: expanduser 動的生成（/home/yn4416 ハードコード排除）
+# ---------------------------------------------------------------------------
+
+class TestExpanduserPolicy:
+    def test_repo_yml_has_no_hardcoded_home(self):
+        text = POLICY_PATH.read_text(encoding="utf-8")
+        assert "/home/yn4416" not in text
+
+    def test_loaded_policy_expands_tilde(self):
+        policy = load_sandbox_policy()
+        fps = policy["filesystem"]["forbidden_paths"]
+        assert os.path.expanduser("~/.ssh") in fps
+        assert not any(p.startswith("~/") for p in fps)
+
+    def test_default_policy_expands_tilde(self, monkeypatch):
+        monkeypatch.setenv("NEXUSCORE_SANDBOX_POLICY", "/nonexistent/nope.yml")
+        policy = load_sandbox_policy()
+        assert os.path.expanduser("~/.ssh") in policy["filesystem"]["forbidden_paths"]

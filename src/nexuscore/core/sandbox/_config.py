@@ -223,7 +223,7 @@ def load_sandbox_policy(policy_path: str | None = None) -> dict[str, Any]:
         "filesystem": {
             "allowed_paths": ["/tmp/nexuscore_sandbox"],  # nosec B108 — サンドボックス作業ディレクトリ（意図的な固定パス）
             "read_only_paths": ["/usr/lib"],
-            # repo config/sandbox_policy.yml と同値へ同期（or2#2 指摘・default 乖離解消 2026-11-27）
+            # repo config/sandbox_policy.yml と同値（~/ 形式・load時に expanduser で解決・段階2a⑥）
             "forbidden_paths": [
                 "/etc",
                 "/var",
@@ -231,14 +231,14 @@ def load_sandbox_policy(policy_path: str | None = None) -> dict[str, Any]:
                 "/proc",
                 "/sys",
                 "/dev",
-                "/home/yn4416/.ssh",
-                "/home/yn4416/.gnupg",
-                "/home/yn4416/.aws",
-                "/home/yn4416/.azure",
-                "/home/yn4416/.kube",
-                "/home/yn4416/.config",
-                "/home/yn4416/.env",
-                "/home/yn4416/.secrets.env",
+                "~/.ssh",
+                "~/.gnupg",
+                "~/.aws",
+                "~/.azure",
+                "~/.kube",
+                "~/.config",
+                "~/.env",
+                "~/.secrets.env",
                 "**/.env",
                 "**/.git",
             ],
@@ -279,6 +279,11 @@ def load_sandbox_policy(policy_path: str | None = None) -> dict[str, Any]:
                     default[key].update(value)
                 else:
                     default[key] = value
+        # ~/ 形式の forbidden_paths を環境ごとのホームに展開（⑥expanduser・段階2a）
+        # glob パターン（**/.env 等）は expanduser しても変化しないため一括適用で安全
+        fs = default.get("filesystem")
+        if isinstance(fs, dict) and isinstance(fs.get("forbidden_paths"), list):
+            fs["forbidden_paths"] = [os.path.expanduser(str(p)) for p in fs["forbidden_paths"]]
         return default
     except (OSError, ValueError, yaml.YAMLError) as e:
         # yaml.YAMLError: ScannerError 等も捕捉（or2#2 指摘・2026-11-27 実測でタブ混入が ScannerError で伝播した）
