@@ -2,6 +2,7 @@
 
 policy 値接続・forbidden_modules 呼び出し・forbidden_paths 検査の fail-closed 動作を検証する。
 """
+import os
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -375,3 +376,67 @@ class TestCoverageGaps:
         ex = SandboxExecutor()
         assert "/home" not in ex._filesystem_policy.get("forbidden_paths", [])
         assert "pathlib" in ex._forbidden_modules
+
+
+# ---------------------------------------------------------------------------
+# 段階2a Task 1: cmd内パス検査（3機一致CRITICAL対応）
+# ---------------------------------------------------------------------------
+
+class TestCmdPathValidation:
+    def test_reject_absolute_etc_token(self):
+        # cmd引数に /etc/passwd → 拒否
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox(
+            [sys.executable, "-c", "print('x')", "/etc/passwd"], timeout_sec=10
+        )
+        assert result.returncode == -1
+        assert "Forbidden" in result.stderr
+
+    def test_reject_embedded_path_in_shellish_element(self):
+        # 単一要素に空白込みで "/etc/passwd" が埋まっていても第2トークンを拾う
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox(["cat /etc/passwd"], timeout_sec=10)
+        assert result.returncode == -1
+        assert "Forbidden" in result.stderr
+
+    def test_reject_tilde_secrets_token(self):
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        policy = _exec_policy()
+        # ~ トークンは expanduser で絶対化されるため・policy 側も展開済みの絶対パスで照合される
+        policy["filesystem"] = {
+            "forbidden_paths": ["/etc", os.path.expanduser("~/.secrets.env")],
+        }
+        ex = SandboxExecutor(policy=policy)
+        result = ex.run_in_sandbox(["cat", "~/.secrets.env"], timeout_sec=10)
+        assert result.returncode == -1
+        assert "Forbidden" in result.stderr
+
+    def test_reject_bare_dotenv_token_relative_to_cwd(self, tmp_path):
+        # 裸の ".env" は cwd で絶対化して **/.env glob に一致させる
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        policy = _exec_policy()
+        policy["filesystem"] = {"forbidden_paths": ["/etc", "**/.env"]}
+        ex = SandboxExecutor(policy=policy)
+        result = ex.run_in_sandbox(["cat", ".env"], cwd=str(tmp_path), timeout_sec=10)
+        assert result.returncode == -1
+        assert "Forbidden" in result.stderr
+
+    def test_night_cron_cmd_shape_passes(self, tmp_path):
+        # phase_runner_mixin:528 と同一cmd形・projects配下のテストパスは拒否しない
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        ex = SandboxExecutor(policy=_exec_policy())
+        test_file = tmp_path / "test_smoke_cron.py"
+        test_file.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+        result = ex.run_in_sandbox(
+            [sys.executable, "-m", "pytest", str(test_file), "-q"],
+            cwd=str(tmp_path), timeout_sec=30,
+        )
+        assert result.returncode in (0, 1, 5)  # pytest rc・-1(SecurityError)ではない
+        assert result.exception_type is None

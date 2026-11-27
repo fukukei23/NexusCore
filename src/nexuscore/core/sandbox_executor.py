@@ -12,6 +12,7 @@ from typing import Any
 from nexuscore.core.sandbox._config import (
     _apply_resource_limits,
     _check_forbidden_modules,
+    cmd_path_candidates,
     is_forbidden_path,
     load_sandbox_policy,
 )
@@ -160,9 +161,10 @@ class SandboxExecutor:
         )
 
     def _validate_before_run(self, cmd: list[str], cwd: str | Path | None) -> None:
-        """実行前のポリシー検査（forbidden_modules・cwd forbidden_paths）。fail-closed。
+        """実行前のポリシー検査（forbidden_modules・cwd/cmd内 forbidden_paths）。fail-closed。
 
         cmd は全体を結合して文字列検査する（python -c のインラインコードを捕捉）。
+        cmd の各トークンはパス候補として forbidden_paths 照合する（段階2a・cmd内パス検査）。
         cwd は絶対パスへ正規化してから照合する（相対パスの '/etc' すり抜け防止・GLM#3 指摘）。
         """
         import os
@@ -171,6 +173,12 @@ class SandboxExecutor:
 
         joined_cmd = " ".join(str(c) for c in cmd)
         _check_forbidden_modules(joined_cmd, forbidden_modules=self._forbidden_modules)
+
+        base_dir = os.path.abspath(str(cwd)) if cwd is not None else os.getcwd()
+        for cand in cmd_path_candidates(cmd, base_dir):
+            if is_forbidden_path(cand, self._filesystem_policy):
+                logger.warning(f"Forbidden sandbox cmd path detected: {cand}")
+                raise SandboxSecurityError(f"Forbidden sandbox cmd path: {cand}")
 
         if cwd is not None and is_forbidden_path(os.path.abspath(str(cwd)), self._filesystem_policy):
             logger.warning(f"Forbidden sandbox cwd detected: {cwd}")

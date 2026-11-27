@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Iterable
 from fnmatch import fnmatch
 from pathlib import Path
@@ -88,6 +89,34 @@ def _check_forbidden_modules(
         module_list = ", ".join(sorted(set(detected_modules)))
         logger.warning(f"Forbidden module usage detected: {module_list}")
         raise SandboxSecurityError(f"Forbidden module(s) detected in code: {module_list}")
+
+
+# cmd 要素からパス候補トークンを抽出するための判定（段階2a・cmd内パス検査）
+# 先頭が /・~/・~・./・../ のトークン + 裸の .env/.git（cwd 相対で glob 照合させる）
+_PATHY_TOKEN_RE = re.compile(r"^(?:/|~/|~$|\.{1,2}/|\.(?:env|git)$)")
+
+
+def cmd_path_candidates(cmd: list[str], base_dir: str) -> list[str]:
+    """cmd要素からパス候補トークンを抽出し・絶対パス化して返す。
+
+    空白区切りトークン単位で判定する（"cat /etc/passwd" の第2トークン等を拾う）。
+    相対トークンは base_dir で絶対化し・~ トークンは expanduser する。
+    既知の制限: $VAR/path 形式の変数展開は解決しない・`-p/etc` 形式の
+    トークン結合（フラグへの直接結合）は検出しない。
+    """
+    out: list[str] = []
+    for element in cmd:
+        for token in str(element).split():
+            if not _PATHY_TOKEN_RE.match(token):
+                continue
+            if token.startswith("~"):
+                cand: str = os.path.expanduser(token)
+            elif token.startswith("/"):
+                cand = token
+            else:
+                cand = os.path.join(base_dir, token)
+            out.append(os.path.normpath(cand))
+    return out
 
 
 def is_forbidden_path(path: str, policy: dict[str, Any]) -> bool:
