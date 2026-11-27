@@ -135,9 +135,10 @@ def cmd_path_candidates(cmd: list[str], base_dir: str) -> list[str]:
 def is_forbidden_path(path: str, policy: dict[str, Any]) -> bool:
     """パスが filesystem.forbidden_paths に該当するか判定する。
 
-    ディレクトリプレフィックス（/etc → /etc/passwd を含む）と
-    glob パターン（**/.env → 任意階層の .env）の 2 方式で照合する。
-    限界（段階1の既知制約）: symlink 辿りは normpath で拾えない=段階2候補。
+    3方式で照合する: ディレクトリプレフィックス（/etc → /etc/passwd を含む）・
+    glob パターン（**/.env → 任意階層の .env）・realpath 照合（symlink の実体・段階2a）。
+    symlink は abspath/normpath では解決されないため・存在するリンクは実体パスも照合する
+    （realpath は strict=False で不存在パスでも例外を出さない・OSError 時は normpath にフォールバック）。
     """
     patterns = policy.get("forbidden_paths", []) if isinstance(policy, dict) else []
     if not patterns:
@@ -147,17 +148,23 @@ def is_forbidden_path(path: str, policy: dict[str, Any]) -> bool:
     if not p:
         return False
     p_norm = os.path.normpath(p)
+    try:
+        p_real = os.path.realpath(p)
+    except OSError:
+        p_real = p_norm
 
     for pat in patterns:
         pat = str(pat)
         if any(ch in pat for ch in "*?["):
-            # glob パターン: 正規化パス・生パスの両方で照合
-            if fnmatch(p_norm, pat) or fnmatch(p, pat):
+            # glob パターン: 正規化パス・生パス・実体パスの3面で照合
+            if fnmatch(p_norm, pat) or fnmatch(p, pat) or fnmatch(p_real, pat):
                 return True
         else:
-            # プレフィックス照合: 完全一致 or 「pat + /」で始まる
+            # プレフィックス照合: 完全一致 or 「pat + /」で始まる（正規化+実体の2面）
             prefix = pat.rstrip("/") + "/"
             if p_norm == pat or p_norm.startswith(prefix):
+                return True
+            if p_real == pat or p_real.startswith(prefix):
                 return True
     return False
 

@@ -508,3 +508,35 @@ class TestEnvSanitization:
         ex = SandboxExecutor()
         keys = set(ex.policy.get("logging", {}).get("redact_env_vars", []))
         assert keys == {"OPENAI_API_KEY", "GITHUB_TOKEN", "GLM_API_KEY", "MINIMAX_API_KEY"}
+
+
+# ---------------------------------------------------------------------------
+# 段階2a Task 3: symlink辿り（realpath 照合）
+# ---------------------------------------------------------------------------
+
+class TestSymlinkTraversal:
+    def test_symlink_to_forbidden_dir_detected(self, tmp_path):
+        link = tmp_path / "evil"
+        link.symlink_to("/etc")
+        assert is_forbidden_path(str(link), {"forbidden_paths": ["/etc"]}) is True
+
+    def test_symlink_to_secrets_file_detected(self, tmp_path):
+        link = tmp_path / "s.env"
+        link.symlink_to(os.path.expanduser("~/.secrets.env"))
+        assert is_forbidden_path(str(link), {"forbidden_paths": FP}) is True
+
+    def test_real_file_in_project_not_flagged(self, tmp_path):
+        f = tmp_path / "normal.txt"
+        f.write_text("x", encoding="utf-8")
+        assert is_forbidden_path(str(f), {"forbidden_paths": FP}) is False
+
+    def test_executor_rejects_cwd_symlink_to_etc(self, tmp_path):
+        # abspath は symlink を解決しないため・realpath 照合で初めて拒否される
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        link = tmp_path / "evil"
+        link.symlink_to("/etc")
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox([sys.executable, "-c", "print('x')"], cwd=str(link))
+        assert result.returncode == -1
+        assert "Forbidden" in result.stderr
