@@ -254,6 +254,11 @@ def load_sandbox_policy(policy_path: str | None = None) -> dict[str, Any]:
         },
     }
 
+    # default の ~/ 形式をここで展開する（ファイル不在・YAML破損・PyYAML不在の
+    # 早期 return 経路でも展開済みになるように・段階2a⑥・test_default_policy_expands_tilde）
+    fs = default["filesystem"]
+    fs["forbidden_paths"] = [os.path.expanduser(str(p)) for p in fs["forbidden_paths"]]
+
     if yaml is None:
         logger.warning("PyYAML is not installed. Using default sandbox policy.")
         return default
