@@ -163,14 +163,16 @@ class SandboxExecutor:
         """実行前のポリシー検査（forbidden_modules・cwd forbidden_paths）。fail-closed。
 
         cmd は全体を結合して文字列検査する（python -c のインラインコードを捕捉）。
-        cwd は is_forbidden_path で照合する。
+        cwd は絶対パスへ正規化してから照合する（相対パスの '/etc' すり抜け防止・GLM#3 指摘）。
         """
+        import os
+
         from nexuscore.core.errors import SandboxSecurityError
 
         joined_cmd = " ".join(str(c) for c in cmd)
         _check_forbidden_modules(joined_cmd, forbidden_modules=self._forbidden_modules)
 
-        if cwd is not None and is_forbidden_path(str(cwd), self._filesystem_policy):
+        if cwd is not None and is_forbidden_path(os.path.abspath(str(cwd)), self._filesystem_policy):
             logger.warning(f"Forbidden sandbox cwd detected: {cwd}")
             raise SandboxSecurityError(f"Forbidden sandbox cwd: {cwd}")
 

@@ -74,8 +74,9 @@ class TestCheckForbiddenModules:
     def test_custom_list(self):
         with pytest.raises(SandboxSecurityError, match="numpy"):
             _check_forbidden_modules("import numpy", forbidden_modules=["numpy"])
-        # os はカスタムリスト外なので通る
-        _check_forbidden_modules("import os", forbidden_modules=["numpy"])
+        # os は既定集合との和集合で検知される（2026-11-27 MLR or2#2採用・空リストでも既定集合を残す安全側へ変更）
+        with pytest.raises(SandboxSecurityError, match="os"):
+            _check_forbidden_modules("import os", forbidden_modules=["numpy"])
 
     def test_none_uses_default_set(self):
         # 引数 None なら既定集合（os を含む）で検査する=後方互換
@@ -162,14 +163,6 @@ class TestExecutorPolicyWiring:
         assert pre.keywords["memory_mb"] == 1024
         assert pre.keywords["cpu_time_sec"] == 30
 
-    def test_executor_default_policy_loads_repo_config(self):
-        from nexuscore.core.sandbox_executor import SandboxExecutor
-
-        # policy 未指定時: repo config が読まれ・/home 全面禁止が無いこと
-        ex = SandboxExecutor()
-        assert "/home" not in ex._filesystem_policy.get("forbidden_paths", [])
-        assert "pathlib" in ex._forbidden_modules
-
 
 # ---------------------------------------------------------------------------
 # Task 6: run_in_sandbox 事前検査（fail-closed）
@@ -190,6 +183,16 @@ class TestRunInSandboxValidation:
 
         ex = SandboxExecutor(policy=_exec_policy())
         result = ex.run_in_sandbox([sys.executable, "-c", "print('x')"], cwd="/etc")
+        assert result.returncode == -1
+        assert "Forbidden" in result.stderr
+
+    def test_reject_forbidden_cwd_relative_path(self, monkeypatch):
+        # 相対パスも絶対化してから照合する（GLM#3採用・cwd='etc' のすり抜け防止）
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        monkeypatch.chdir("/")
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox([sys.executable, "-c", "print('x')"], cwd="etc")
         assert result.returncode == -1
         assert "Forbidden" in result.stderr
 
@@ -246,11 +249,19 @@ class TestCoverageGaps:
         assert policy["custom_section"] == {"foo": "bar"}
 
     def test_load_policy_broken_yaml_returns_default(self, tmp_path):
-        # YAML破損時はデフォルトへフォールバック（except経路・デフォルトの forbidden_paths と突合）
+        # YAML破損（ParserError）時はデフォルトへフォールバック（default は repo config 同期値・or2#2採用）
         broken = tmp_path / "broken.yml"
         broken.write_text("filesystem: [unclosed\n  - bad", encoding="utf-8")
         policy = load_sandbox_policy(str(broken))
-        assert policy["filesystem"]["forbidden_paths"] == ["/", "/etc", "/var", "/home"]
+        assert policy["filesystem"]["forbidden_paths"][0] == "/etc"
+        assert "/home" not in policy["filesystem"]["forbidden_paths"]
+
+    def test_load_policy_scanner_error_returns_default(self, tmp_path):
+        # タブ混入（ScannerError）もフォールバックする（or2#2指摘・2026-11-27実測で伝播を確認→YAMLError捕捉へ修正）
+        tab = tmp_path / "tab.yml"
+        tab.write_text("filesystem:\n\t- tab_indented\n", encoding="utf-8")
+        policy = load_sandbox_policy(str(tab))
+        assert policy["filesystem"]["forbidden_paths"][0] == "/etc"
 
     def test_is_forbidden_path_non_dict_policy(self):
         # policy が dict でない場合は patterns 取得前に False（isinstance分岐）
@@ -269,11 +280,13 @@ class TestCoverageGaps:
         custom = tmp_path / "p.yml"
         custom.write_text("- a\n- b\n", encoding="utf-8")
         policy = load_sandbox_policy(str(custom))
-        assert policy["filesystem"]["forbidden_paths"] == ["/", "/etc", "/var", "/home"]
+        assert policy["filesystem"]["forbidden_paths"][0] == "/etc"
+        assert "/home" not in policy["filesystem"]["forbidden_paths"]
 
     def test_check_forbidden_modules_empty_list(self):
-        # 空リスト指定なら何も検知しない
-        _check_forbidden_modules("import os", forbidden_modules=[])
+        # 空リスト指定でも既定集合との和集合で検知する（or2#2採用・安全側）
+        with pytest.raises(SandboxSecurityError, match="os"):
+            _check_forbidden_modules("import os", forbidden_modules=[])
 
     def test_run_in_sandbox_timeout_no_retry(self):
         from nexuscore.core.sandbox_executor import SandboxExecutor

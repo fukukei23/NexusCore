@@ -60,15 +60,16 @@ def _check_forbidden_modules(
 ) -> None:
     """コード文字列内に危険なモジュールのインポートが含まれていないか検査する。
 
-    forbidden_modules 未指定時は既定集合（_FORBIDDEN_MODULE_NAMES）を使う=後方互換。
+    forbidden_modules は既定集合（_FORBIDDEN_MODULE_NAMES）との**和集合**で検査する
+    （or2#2 指摘・policy が空/欠落でも既定集合を残す=安全側）。
     既知の制限: 文字列部分一致のため、cmd 中の引数（コミットメッセージ等）に
     "import os" という文字列が含まれる場合も誤検知する。
     """
     from nexuscore.core.errors import SandboxSecurityError
 
-    names = (
-        set(forbidden_modules) if forbidden_modules is not None else set(_FORBIDDEN_MODULE_NAMES)
-    )
+    names = set(_FORBIDDEN_MODULE_NAMES)
+    if forbidden_modules is not None:
+        names |= set(forbidden_modules)
     code_lower = code.lower()
     detected_modules = []
 
@@ -149,7 +150,25 @@ def load_sandbox_policy(policy_path: str | None = None) -> dict[str, Any]:
         "filesystem": {
             "allowed_paths": ["/tmp/nexuscore_sandbox"],  # nosec B108 — サンドボックス作業ディレクトリ（意図的な固定パス）
             "read_only_paths": ["/usr/lib"],
-            "forbidden_paths": ["/", "/etc", "/var", "/home"],
+            # repo config/sandbox_policy.yml と同値へ同期（or2#2 指摘・default 乖離解消 2026-11-27）
+            "forbidden_paths": [
+                "/etc",
+                "/var",
+                "/boot",
+                "/proc",
+                "/sys",
+                "/dev",
+                "/home/yn4416/.ssh",
+                "/home/yn4416/.gnupg",
+                "/home/yn4416/.aws",
+                "/home/yn4416/.azure",
+                "/home/yn4416/.kube",
+                "/home/yn4416/.config",
+                "/home/yn4416/.env",
+                "/home/yn4416/.secrets.env",
+                "**/.env",
+                "**/.git",
+            ],
         },
         "python_runtime": {
             "forbidden_modules": ["os", "subprocess", "socket", "shutil"],
@@ -187,6 +206,7 @@ def load_sandbox_policy(policy_path: str | None = None) -> dict[str, Any]:
                 else:
                     default[key] = value
         return default
-    except (OSError, ValueError, yaml.parser.ParserError) as e:
+    except (OSError, ValueError, yaml.YAMLError) as e:
+        # yaml.YAMLError: ScannerError 等も捕捉（or2#2 指摘・2026-11-27 実測でタブ混入が ScannerError で伝播した）
         logger.warning(f"Failed to load sandbox policy from {policy_file}: {e}. Using defaults.")
         return default
