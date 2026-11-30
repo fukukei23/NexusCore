@@ -723,3 +723,46 @@ class TestForbiddenModuleNormalization:
         )
         assert result.returncode == -1
         assert "Forbidden" in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# 段階2b Task 2: network系モジュール既定集合追加（③文字列検査層・MiniMax r2#4）
+# ---------------------------------------------------------------------------
+
+class TestNetworkModuleForbidden:
+    def test_default_forbidden_set_includes_network_modules(self):
+        # 既定集合にnetwork系が含まれる（③の文字列検査層・policyが空でも消せない和集合）
+        from nexuscore.core.sandbox._config import _FORBIDDEN_MODULE_NAMES
+
+        for mod in ("urllib", "http", "requests", "httpx", "ftplib", "smtplib"):
+            assert mod in _FORBIDDEN_MODULE_NAMES, f"{mod} が既定集合に無い"
+
+    def test_reject_import_requests(self):
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox(
+            [sys.executable, "-c", "import requests"], timeout_sec=10
+        )
+        assert result.returncode == -1
+        assert "Forbidden" in result.stderr
+
+    def test_reject_import_urllib(self):
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox(
+            [sys.executable, "-c", "import urllib.request"], timeout_sec=10
+        )
+        assert result.returncode == -1
+        assert "Forbidden" in result.stderr
+
+    def test_reject_import_smtplib(self):
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox(
+            [sys.executable, "-c", "import smtplib"], timeout_sec=10
+        )
+        assert result.returncode == -1
+        assert "Forbidden" in result.stderr

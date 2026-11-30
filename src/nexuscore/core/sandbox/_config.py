@@ -23,7 +23,28 @@ logger = logging.getLogger(__name__)
 _MEMORY_LIMIT_MB = int(os.getenv("NEXUS_SANDBOX_MEMORY_MB", "512"))
 _CPU_TIME_LIMIT_SEC = int(os.getenv("NEXUS_SANDBOX_CPU_SEC", "30"))
 
-_FORBIDDEN_MODULE_NAMES = {"os", "subprocess", "shutil", "socket", "pathlib"}
+# 危険モジュール既定集合（policy との和集合で検査・安全側のため消せない）
+# network 系は段階2bで追加（③の文字列検査層・MiniMax r2#4・外部通信コードの捕捉）
+_FORBIDDEN_MODULE_NAMES = {
+    "os",
+    "subprocess",
+    "shutil",
+    "socket",
+    "pathlib",
+    "urllib",
+    "http",
+    "requests",
+    "httpx",
+    "ftplib",
+    "smtplib",
+    "imaplib",
+    "poplib",
+    "telnetlib",
+    "websocket",
+    "websockets",
+    "aiohttp",
+    "grpc",
+}
 
 # env キー名に含まれていたら secret とみなすヒント語（大文字小文字を区別しない部分一致・①env継承サニタイズ）
 # 過剰除去方向が安全側のため意図的に広い照合（例: AWS_SECRET_ACCESS_KEY は SECRET で捕捉）
