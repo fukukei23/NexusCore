@@ -57,10 +57,15 @@ python_runtime:
   allowed_modules_extra: []     # 追加で許可したいモジュールをここに列挙
 
 retry_policy:
+  # retryable_errors は廃止（段階2b判定 2026-12-01・MLR 5機41指摘の確定）:
+  # timeout はリトライしない（即 return・根拠: sandbox子timeout起因abort=54run実測0件で
+  # リトライの利益観測ゼロ・リトライは wall_time 増+副作用重複+DoS 増幅のリスクのみ）。
+  # TransientSandboxError は raise 経路ゼロ（errors.py にクラス未定義・2026-11-30 実測）。
+  # 書き戻すと load_sandbox_policy が乖離警告を出す（再接続実装時はその限りでない）。
+  # リトライ全般の on/off は run_in_sandbox の retry_on_errors 引数で呼び出し元が制御する
+  # （実挙動: TIMEOUT/セキュリティ違反/EXECUTION_ERROR は即 return・NETWORK_ERROR/RATE_LIMIT
+  #   のみリトライ・sandbox_executor._classify_exception 参照）。
   max_retries: 1
-  retryable_errors:
-    - "TimeoutError"
-    - "TransientSandboxError"
 
 logging:
   level: "INFO"

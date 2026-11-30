@@ -1006,3 +1006,41 @@ class TestAllowlistInterface:
         )
         policy = load_sandbox_policy(str(yml))
         assert policy["filesystem"]["mode"] == "some_future_mode"
+
+
+# ---------------------------------------------------------------------------
+# 段階2b Task 6: timeout整理（retryable_errors廃止・乖離検知warning・単一情報源化）
+# MLR 5機41指摘の確定（2026-12-01・B案明確支持ゼロ・A案+乖離検知で恒久対応）
+# ---------------------------------------------------------------------------
+
+class TestRetryPolicyAlignment:
+    def test_default_policy_has_no_retryable_errors(self):
+        from nexuscore.core.sandbox._config import load_sandbox_policy
+
+        policy = load_sandbox_policy()
+        assert "retryable_errors" not in policy["retry_policy"]
+
+    def test_repo_yml_has_no_retryable_errors(self):
+        from nexuscore.core.sandbox._config import load_sandbox_policy
+
+        policy = load_sandbox_policy()
+        assert "retryable_errors" not in policy["retry_policy"]
+
+    def test_retryable_errors_triggers_drift_warning(self, tmp_path, caplog):
+        # 乖離検知（glm#3採用）: policy に retryable_errors が書かれたら
+        # 未接続デッドコード警告（policy=実装と乖離したら即検知の構造）
+        import logging
+
+        from nexuscore.core.sandbox._config import load_sandbox_policy
+
+        yml = tmp_path / "sandbox_policy.yml"
+        yml.write_text(
+            "retry_policy:\n"
+            "  max_retries: 1\n"
+            "  retryable_errors:\n"
+            "    - 'TimeoutError'\n",
+            encoding="utf-8",
+        )
+        with caplog.at_level(logging.WARNING, logger="nexuscore.core.sandbox._config"):
+            load_sandbox_policy(str(yml))
+        assert any("retryable_errors" in r.message for r in caplog.records)

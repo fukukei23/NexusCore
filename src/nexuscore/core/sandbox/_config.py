@@ -309,8 +309,10 @@ def load_sandbox_policy(policy_path: str | None = None) -> dict[str, Any]:
             "enforce_resource_limits": True,
         },
         "retry_policy": {
+            # retryable_errors は段階2bで廃止（2026-12-01判定・MLR 5機41指摘確定）:
+            # timeout はリトライしない（即 return）・TransientSandboxError は raise 経路ゼロ。
+            # policy に書き戻すと乖離検知 warning が出る（接続実装時はその限りでない）
             "max_retries": 1,
-            "retryable_errors": ["TimeoutError", "TransientSandboxError"],
         },
         "network": {
             "enabled": False,
@@ -396,6 +398,16 @@ def load_sandbox_policy(policy_path: str | None = None) -> dict[str, Any]:
             logger.warning(
                 "filesystem.mode=deny_by_default is not implemented yet "
                 "(段階2b接口). Falling back to deny_list behavior."
+            )
+        # 乖離検知（段階2b・glm#3採用）: policy=実装と乖離したら即検知する構造。
+        # retryable_errors はコードから未接続（timeout は即 return）のため、
+        # policy に書かれていると「設定が動く」誤認を生む=デッドコード警告
+        retry_policy = default.get("retry_policy")
+        if isinstance(retry_policy, dict) and retry_policy.get("retryable_errors"):
+            logger.warning(
+                "retry_policy.retryable_errors is not connected to code behavior "
+                "(dead config・段階2b判定 2026-12-01: timeout はリトライしない). "
+                "Remove it or implement the connection."
             )
         return default
     except (OSError, ValueError, yaml.YAMLError) as e:

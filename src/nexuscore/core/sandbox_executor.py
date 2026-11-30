@@ -111,8 +111,11 @@ class SandboxExecutor:
                 return result
 
             except subprocess.TimeoutExpired:
-                # timeout はリトライしない（即 return・⑦明文化・段階1からの挙動変更なし）
-                # policy retryable_errors は現状未接続（timeout リトライの接続は段階2b候補）
+                # timeout はリトライしない（即 return・不変契約）
+                # 段階2b判定（2026-12-01・MLR 5機41指摘の確定）: policy retryable_errors は廃止。
+                # 根拠: sandbox子timeout起因abort=54run実測0件（リトライの利益観察ゼロ）+
+                # リトライは wall_time 増+副作用重複+DoS 増幅のリスクのみ（B案明確支持ゼロ機）。
+                # 外因性 transient timeout の実在観察時は限定リトライ（B-lite）を再検討する
                 exception_type = SandboxExceptionType.TIMEOUT
                 self._log_sandbox_error(
                     None, exception_type, "Sandbox timed out", {"cmd": cmd, "timeout": timeout}
