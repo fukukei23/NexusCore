@@ -884,3 +884,81 @@ class TestNetworkIsolation:
             ex = SandboxExecutor(policy=policy)
             result = ex.run_in_sandbox([sys.executable, str(script)], timeout_sec=30)
         assert f"UID {os.getuid()}" in result.stdout, f"stdout={result.stdout!r}"
+
+
+# ---------------------------------------------------------------------------
+# 段階2b Task 4: rlimit拡張（RLIMIT_FSIZE=disk_write_mb接続・RLIMIT_NPROC追加・ernie#3提案）
+# ---------------------------------------------------------------------------
+
+class TestRlimitExtension:
+    def test_default_policy_has_nproc_limit(self):
+        from nexuscore.core.sandbox._config import load_sandbox_policy
+
+        policy = load_sandbox_policy()
+        assert policy["resource_limits"].get("nproc_limit") is not None
+        assert policy["resource_limits"].get("disk_write_mb") is not None
+
+    def test_preexec_receives_disk_and_nproc(self):
+        # partial に disk_write_mb・nproc_limit が束縛される
+        from unittest.mock import MagicMock
+
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        mock_result = MagicMock()
+        mock_result.stdout = "output"
+        mock_result.stderr = ""
+        mock_result.returncode = 0
+
+        with patch("nexuscore.core.sandbox_executor.subprocess.run") as mock_run:
+            mock_run.return_value = mock_result
+            policy = _exec_policy()
+            policy["resource_limits"] = {
+                "cpu_time_seconds": 30,
+                "memory_mb": 1024,
+                "disk_write_mb": 100,
+                "nproc_limit": 64,
+            }
+            ex = SandboxExecutor(policy=policy)
+            ex.run_in_sandbox([sys.executable, "-c", "print('ok')"], timeout_sec=10)
+
+        pre = mock_run.call_args.kwargs["preexec_fn"]
+        assert pre.keywords["disk_write_mb"] == 100
+        assert pre.keywords["nproc_limit"] == 64
+
+    def test_fsize_limit_kills_oversize_write(self):
+        # disk_write_mb=1 で 2MB 書込 → SIGXFSZ で子が死ぬ（rc=負値シグナル）
+        if sys.platform != "linux":
+            pytest.skip("RLIMIT_FSIZE requires Linux")
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        probe = (
+            "import os\n"
+            "with open('/tmp/nexuscore_fsize_probe.bin', 'wb') as f:\n"
+            "    f.write(b'x' * (2 * 1024 * 1024))\n"
+            "print('WRITE_OK')\n"
+        )
+        with _sandbox_script(probe) as script:
+            policy = _exec_policy()
+            policy["resource_limits"] = {"disk_write_mb": 1, "nproc_limit": 64}
+            ex = SandboxExecutor(policy=policy)
+            result = ex.run_in_sandbox([sys.executable, str(script)], timeout_sec=30)
+        assert "WRITE_OK" not in result.stdout
+        assert result.returncode != 0
+
+    def test_nproc_limit_visible_in_child(self):
+        # 子内で RLIMIT_NPROC が設定されていることを確認
+        if sys.platform != "linux":
+            pytest.skip("RLIMIT_NPROC requires Linux")
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        probe = (
+            "import resource\n"
+            "soft, hard = resource.getrlimit(resource.RLIMIT_NPROC)\n"
+            "print('NPROC', soft)\n"
+        )
+        with _sandbox_script(probe) as script:
+            policy = _exec_policy()
+            policy["resource_limits"] = {"disk_write_mb": 100, "nproc_limit": 64}
+            ex = SandboxExecutor(policy=policy)
+            result = ex.run_in_sandbox([sys.executable, str(script)], timeout_sec=30)
+        assert "NPROC 64" in result.stdout, f"stdout={result.stdout!r}"

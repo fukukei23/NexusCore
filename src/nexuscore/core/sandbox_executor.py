@@ -64,6 +64,8 @@ class SandboxExecutor:
         self.retry_delay_sec = retry_delay_sec
         self.memory_mb = resource_limits.get("memory_mb")
         self.cpu_time_sec = resource_limits.get("cpu_time_seconds")
+        self.disk_write_mb = resource_limits.get("disk_write_mb")
+        self.nproc_limit = resource_limits.get("nproc_limit")
         self._filesystem_policy = self.policy.get("filesystem", {})
         self._forbidden_modules = list(
             self.policy.get("python_runtime", {}).get("forbidden_modules", [])
@@ -206,6 +208,8 @@ class SandboxExecutor:
                 _apply_resource_limits,
                 memory_mb=self.memory_mb,
                 cpu_time_sec=self.cpu_time_sec,
+                disk_write_mb=self.disk_write_mb,
+                nproc_limit=self.nproc_limit,
                 enforce=self.enforce_resource_limits,
             )
             if self.network_enabled:
