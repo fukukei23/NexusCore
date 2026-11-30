@@ -320,6 +320,9 @@ def load_sandbox_policy(policy_path: str | None = None) -> dict[str, Any]:
             "denylist": [],
         },
         "filesystem": {
+            # 検査方式（段階2b接口・ymlコメント「deny_by_default 相当の接口検討」対応）
+            # deny_by_default は未実装・指定時は警告（将来接続の接口）
+            "mode": "deny_list",
             "allowed_paths": ["/tmp/nexuscore_sandbox"],  # nosec B108 — サンドボックス作業ディレクトリ（意図的な固定パス）
             "read_only_paths": ["/usr/lib"],
             # repo config/sandbox_policy.yml と同値（~/ 形式・load時に expanduser で解決・段階2a⑥）
@@ -388,6 +391,12 @@ def load_sandbox_policy(policy_path: str | None = None) -> dict[str, Any]:
         fs = default.get("filesystem")
         if isinstance(fs, dict) and isinstance(fs.get("forbidden_paths"), list):
             fs["forbidden_paths"] = [os.path.expanduser(str(p)) for p in fs["forbidden_paths"]]
+        # allowlist接口（段階2b）: deny_by_default は未実装・指定時に警告して deny_list 挙動で続行
+        if isinstance(fs, dict) and fs.get("mode") == "deny_by_default":
+            logger.warning(
+                "filesystem.mode=deny_by_default is not implemented yet "
+                "(段階2b接口). Falling back to deny_list behavior."
+            )
         return default
     except (OSError, ValueError, yaml.YAMLError) as e:
         # yaml.YAMLError: ScannerError 等も捕捉（or2#2 指摘・2026-11-27 実測でタブ混入が ScannerError で伝播した）

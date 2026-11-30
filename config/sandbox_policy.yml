@@ -21,8 +21,10 @@ network:
   denylist: []                  # 未接続（将来用）
 
 filesystem:
+  # mode（段階2b接口）: 検査方式の宣言。deny_list=現行（forbidden_paths の deny 照合）
+  # deny_by_default は未実装（指定すると警告ログが出て deny_list 挙動で続行・将来接続の接口）
+  mode: deny_list
   # allowed_paths / read_only_paths は段階1では未接続（MLR 2026-11-27 MiniMax#6採用・明記）
-  # 段階2で mode: deny_by_default 相当の接口検討
   allowed_paths:
     - "/tmp/nexuscore_sandbox"
   read_only_paths:

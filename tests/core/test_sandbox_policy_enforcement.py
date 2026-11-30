@@ -962,3 +962,47 @@ class TestRlimitExtension:
             ex = SandboxExecutor(policy=policy)
             result = ex.run_in_sandbox([sys.executable, str(script)], timeout_sec=30)
         assert "NPROC 64" in result.stdout, f"stdout={result.stdout!r}"
+
+
+# ---------------------------------------------------------------------------
+# 段階2b Task 5: allowlist接口（filesystem.mode・deny_by_default 未実装警告の接口）
+# ---------------------------------------------------------------------------
+
+class TestAllowlistInterface:
+    def test_default_policy_mode_is_deny_list(self):
+        from nexuscore.core.sandbox._config import load_sandbox_policy
+
+        policy = load_sandbox_policy()
+        assert policy["filesystem"]["mode"] == "deny_list"
+
+    def test_deny_by_default_mode_warns_unimplemented(self, tmp_path, caplog):
+        # filesystem.mode=deny_by_default は未実装→読み込み時に警告（将来接続の接口）
+        import logging
+
+        from nexuscore.core.sandbox._config import load_sandbox_policy
+
+        yml = tmp_path / "sandbox_policy.yml"
+        yml.write_text(
+            "filesystem:\n"
+            "  mode: deny_by_default\n"
+            "  forbidden_paths:\n"
+            "    - '/etc'\n",
+            encoding="utf-8",
+        )
+        with caplog.at_level(logging.WARNING, logger="nexuscore.core.sandbox._config"):
+            load_sandbox_policy(str(yml))
+        assert any("deny_by_default" in r.message for r in caplog.records)
+
+    def test_unknown_mode_does_not_crash(self, tmp_path):
+        from nexuscore.core.sandbox._config import load_sandbox_policy
+
+        yml = tmp_path / "sandbox_policy.yml"
+        yml.write_text(
+            "filesystem:\n"
+            "  mode: some_future_mode\n"
+            "  forbidden_paths:\n"
+            "    - '/etc'\n",
+            encoding="utf-8",
+        )
+        policy = load_sandbox_policy(str(yml))
+        assert policy["filesystem"]["mode"] == "some_future_mode"
