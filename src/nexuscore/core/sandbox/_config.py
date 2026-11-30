@@ -88,7 +88,9 @@ def _check_forbidden_modules(
     names = set(_FORBIDDEN_MODULE_NAMES)
     if forbidden_modules is not None:
         names |= set(forbidden_modules)
-    code_lower = code.lower()
+    # 二重空白/タブを単一空白へ正規化（段階2b・glm r2#2: "import  os" の部分一致すり抜け防止）
+    code_normalized = " ".join(code.split())
+    code_lower = code_normalized.lower()
     detected_modules = []
 
     for module_name in names:

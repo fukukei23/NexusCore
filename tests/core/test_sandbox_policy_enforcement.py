@@ -684,3 +684,42 @@ class TestMlrR1Fixes:
         # ernie#4: pat 側の '//etc'・'/etc/' 表記揺れでも一致する
         assert is_forbidden_path("/etc/passwd", {"forbidden_paths": ["//etc"]}) is True
         assert is_forbidden_path("/etc/passwd", {"forbidden_paths": ["/etc/"]}) is True
+
+
+# ---------------------------------------------------------------------------
+# 段階2b Task 1: 検査文字列正規化（二重空白/タブ入り import のすり抜け捕捉・glm r2#2）
+# ---------------------------------------------------------------------------
+
+class TestForbiddenModuleNormalization:
+    def test_reject_double_space_import(self):
+        # "import  os"（二重空白）は部分一致をすり抜ける（glm r2#2）→ 正規化で捕捉
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox(
+            [sys.executable, "-c", "import  os"], timeout_sec=10
+        )
+        assert result.returncode == -1
+        assert "Forbidden" in result.stderr
+
+    def test_reject_tab_import(self):
+        # "import\tos"（タブ）もすり抜け → 正規化で捕捉
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox(
+            [sys.executable, "-c", "import\tos"], timeout_sec=10
+        )
+        assert result.returncode == -1
+        assert "Forbidden" in result.stderr
+
+    def test_reject_mixed_whitespace_from_import(self):
+        # "from  os  import path" 形式（空白混在）も捕捉
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox(
+            [sys.executable, "-c", "from  os  import path"], timeout_sec=10
+        )
+        assert result.returncode == -1
+        assert "Forbidden" in result.stderr
