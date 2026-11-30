@@ -655,3 +655,32 @@ class TestTimeoutNoRetry:
         assert result.returncode == -1
         assert result.exception_type == SandboxExceptionType.TIMEOUT
         mock_sleep.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# MLR r1 採用修正の固定テスト（2026-11-30）
+# ---------------------------------------------------------------------------
+
+class TestMlrR1Fixes:
+    def test_logging_non_dict_policy_does_not_crash(self):
+        # GLM#2: policy logging が非dict（文字列置換経路）でも AttributeError で死なない
+        from nexuscore.core.sandbox._config import build_sandbox_env
+
+        env = build_sandbox_env(None, {"logging": "simple-string"})
+        assert env["NEXUS_SANDBOX_CHILD"] == "1"
+
+    def test_flag_joined_path_detected(self):
+        # GLM#3: --report=/etc/passwd の = 以降も検査する
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        ex = SandboxExecutor(policy=_exec_policy())
+        result = ex.run_in_sandbox(
+            [sys.executable, "-c", "print('x')", "--report=/etc/passwd"], timeout_sec=10
+        )
+        assert result.returncode == -1
+        assert "Forbidden" in result.stderr
+
+    def test_pat_double_slash_normalized(self):
+        # ernie#4: pat 側の '//etc'・'/etc/' 表記揺れでも一致する
+        assert is_forbidden_path("/etc/passwd", {"forbidden_paths": ["//etc"]}) is True
+        assert is_forbidden_path("/etc/passwd", {"forbidden_paths": ["/etc/"]}) is True

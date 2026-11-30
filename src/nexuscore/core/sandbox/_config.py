@@ -117,22 +117,29 @@ def cmd_path_candidates(cmd: list[str], base_dir: str) -> list[str]:
     """cmd要素からパス候補トークンを抽出し・絶対パス化して返す。
 
     空白区切りトークン単位で判定する（"cat /etc/passwd" の第2トークン等を拾う）。
+    `--flag=/path` 形式は = 以降も検査する（MLR r1 GLM#3採用・2026-11-30）。
     相対トークンは base_dir で絶対化し・~ トークンは expanduser する。
     既知の制限: $VAR/path 形式の変数展開は解決しない・`-p/etc` 形式の
-    トークン結合（フラグへの直接結合）は検出しない。
+    トークン結合（フラグへの直接結合= = を含まないもの）は検出しない。
+    python -c のコード文字列内のパスは対象外（段階2b・⑤検査迂回対策）。
     """
     out: list[str] = []
     for element in cmd:
         for token in str(element).split():
-            if not _PATHY_TOKEN_RE.match(token):
-                continue
-            if token.startswith("~"):
-                cand: str = os.path.expanduser(token)
-            elif token.startswith("/"):
-                cand = token
-            else:
-                cand = os.path.join(base_dir, token)
-            out.append(os.path.normpath(cand))
+            # --flag=/path 形式も = 以降を検査する（MLR r1 GLM#3採用・段階2aフォローアップ）
+            candidates = [token]
+            if "=" in token:
+                candidates.append(token.split("=", 1)[1])
+            for cand_token in candidates:
+                if not _PATHY_TOKEN_RE.match(cand_token):
+                    continue
+                if cand_token.startswith("~"):
+                    cand: str = os.path.expanduser(cand_token)
+                elif cand_token.startswith("/"):
+                    cand = cand_token
+                else:
+                    cand = os.path.join(base_dir, cand_token)
+                out.append(os.path.normpath(cand))
     return out
 
 
@@ -158,7 +165,11 @@ def is_forbidden_path(path: str, policy: dict[str, Any]) -> bool:
         p_real = p_norm
 
     for pat in patterns:
+        # pat 側も正規化する（'//etc'・'/etc/' 等の表記揺れですり抜け防止・MLR r1 ernie#4採用）
+        # 注意: os.path.normpath はPOSIX仕様で先頭2重スラッシュ('//etc')を保持するため別途潰す
         pat = str(pat)
+        if pat.startswith("/"):
+            pat = "/" + os.path.normpath(pat).lstrip("/")
         if any(ch in pat for ch in "*?["):
             # glob パターン: 正規化パス・生パス・実体パスの3面で照合
             if fnmatch(p_norm, pat) or fnmatch(p, pat) or fnmatch(p_real, pat):
@@ -191,7 +202,10 @@ def build_sandbox_env(env: dict | None, policy: dict[str, Any]) -> dict:
     含むもの（部分一致・キー名のみ判定し値は一切ログに出さない）。
     """
     source = dict(os.environ) if env is None else dict(env)
-    redact_raw = policy.get("logging", {}).get("redact_env_vars", []) or []
+    # logging が非dict（yml の default[key]=value 置換経路で文字列化しうる）でも
+    # AttributeError で全sandbox実行が死なないようガード（MLR r1 GLM#2採用・2026-11-30）
+    logging_cfg = policy.get("logging")
+    redact_raw = logging_cfg.get("redact_env_vars", []) or [] if isinstance(logging_cfg, dict) else []
     redact_upper = {str(k).upper() for k in redact_raw}
     filtered: dict[str, str] = {}
     removed: list[str] = []
@@ -205,7 +219,8 @@ def build_sandbox_env(env: dict | None, policy: dict[str, Any]) -> dict:
     # （子が PYTHONPATH 経由で src を拾うと env フィルタを迂回して secret を再取得する・2026-11-28 実測）
     filtered["NEXUS_SANDBOX_CHILD"] = "1"
     if removed:
-        logger.debug(f"Sanitized {len(removed)} env var(s) out of sandbox child: {sorted(removed)}")
+        # キー名は列挙しない（DEBUG有効時の環境の秘密構造漏洩防止・MLR r1 ernie#6採用）
+        logger.debug(f"Sanitized {len(removed)} env var(s) out of sandbox child")
     return filtered
 
 

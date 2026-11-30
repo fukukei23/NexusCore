@@ -159,6 +159,12 @@ class SandboxExecutor:
         cmd は全体を結合して文字列検査する（python -c のインラインコードを捕捉）。
         cmd の各トークンはパス候補として forbidden_paths 照合する（段階2a・cmd内パス検査）。
         cwd は絶対パスへ正規化してから照合する（相対パスの '/etc' すり抜け防止・GLM#3 指摘）。
+
+        既知の限界（MLR r1 2026-11-30記録・段階2b候補）:
+        ①検査後の symlink 差し替え（TOCTOU）は事前検査では防げない
+        ②子が `env -u NEXUS_SANDBOX_CHILD` や dotenv 明示読込で裏口ガードを迂回しうる
+          （NEXUS_SANDBOX_CHILD ガードは正規子プロセスの受動的 env 継承を止める用途・
+           悪意あるコードからの完全隔離ではない=本sandboxは文字列検査基盤）
         """
         import os
 
@@ -189,35 +195,28 @@ class SandboxExecutor:
 
         start_time = time.time()
 
-        try:
-            preexec_fn = None
-            if os.name == "posix":
-                # policy 値（memory_mb・cpu_time_sec）を渡す・preexec_fn は引数なし callable である必要があるため partial
-                preexec_fn = functools.partial(
-                    _apply_resource_limits,
-                    memory_mb=self.memory_mb,
-                    cpu_time_sec=self.cpu_time_sec,
-                    enforce=self.enforce_resource_limits,
-                )
-
-            result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=timeout_sec,
-                cwd=cwd, env=build_sandbox_env(env, self.policy), preexec_fn=preexec_fn,
+        preexec_fn = None
+        if os.name == "posix":
+            # policy 値（memory_mb・cpu_time_sec）を渡す・preexec_fn は引数なし callable である必要があるため partial
+            preexec_fn = functools.partial(
+                _apply_resource_limits,
+                memory_mb=self.memory_mb,
+                cpu_time_sec=self.cpu_time_sec,
+                enforce=self.enforce_resource_limits,
             )
 
-            execution_time = time.time() - start_time
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout_sec,
+            cwd=cwd, env=build_sandbox_env(env, self.policy), preexec_fn=preexec_fn,
+        )
 
-            return SandboxResult(
-                stdout=result.stdout, stderr=result.stderr,
-                returncode=result.returncode, timed_out=False,
-                execution_time_sec=execution_time,
-            )
+        execution_time = time.time() - start_time
 
-        except subprocess.TimeoutExpired:
-            raise
-
-        except Exception:  # noqa: BLE001 — re-raise pattern for unknown subprocess errors
-            raise
+        return SandboxResult(
+            stdout=result.stdout, stderr=result.stderr,
+            returncode=result.returncode, timed_out=False,
+            execution_time_sec=execution_time,
+        )
 
     def _log_sandbox_error(
         self,
