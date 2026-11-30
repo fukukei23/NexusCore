@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from nexuscore.core.sandbox._config import (
+    _apply_network_isolation,
     _apply_resource_limits,
     _check_forbidden_modules,
     build_sandbox_env,
@@ -70,6 +71,9 @@ class SandboxExecutor:
         self.enforce_resource_limits = bool(
             resource_limits.get("enforce_resource_limits", True)
         )
+        network_policy = self.policy.get("network", {})
+        self.network_enabled = bool(network_policy.get("enabled", False))
+        self.network_enforce = bool(network_policy.get("enforce", False))
 
     def run_in_sandbox(
         self,
@@ -198,12 +202,25 @@ class SandboxExecutor:
         preexec_fn = None
         if os.name == "posix":
             # policy 値（memory_mb・cpu_time_sec）を渡す・preexec_fn は引数なし callable である必要があるため partial
-            preexec_fn = functools.partial(
+            rlimits = functools.partial(
                 _apply_resource_limits,
                 memory_mb=self.memory_mb,
                 cpu_time_sec=self.cpu_time_sec,
                 enforce=self.enforce_resource_limits,
             )
+            if self.network_enabled:
+                # ③network遮断（段階2b）: network 有効時のみ子を netns へ隔離する
+                # 既定（enabled=False）は rlimit partial のまま=既存フローと完全同一
+                net = functools.partial(
+                    _apply_network_isolation, enforce=self.network_enforce
+                )
+
+                def preexec_fn() -> None:
+                    rlimits()
+                    net()
+
+            else:
+                preexec_fn = rlimits
 
         result = subprocess.run(
             cmd, capture_output=True, text=True, timeout=timeout_sec,

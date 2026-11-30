@@ -94,6 +94,42 @@ def _apply_resource_limits(
         logger.warning(f"Failed to apply resource limits: {e}")
 
 
+def _apply_network_isolation(enforce: bool = False) -> None:
+    """子プロセスを独立したネットワーク namespace へ入れる（③network遮断・段階2b）。
+
+    os.unshare(CLONE_NEWUSER | CLONE_NEWNET) で子の外部接続を
+    Network is unreachable（errno 101）にする。loopback は生存するため
+    ローカルテストサーバは動き続ける（2026-11-30 実測）。
+    uid/gid map を元 uid に書いて子の uid 挙動を変えない（実測 UID_AFTER=元uid）。
+    Linux 固有（os.unshare は Linux のみ）・非 Linux または権限不足時は
+    enforce=True で例外再送出（fail-closed）・False で警告継続（fail-open・既定）。
+    既知の限界: NEWUSER 後は namespace 内でマウント系操作が可能になる
+    （ctypes+libc.mount 経由の迂回は⑤と同根の文字列検査限界として既知）。
+    """
+    if not hasattr(os, "unshare"):
+        if enforce:
+            raise OSError("os.unshare is not available (network isolation requires Linux)")
+        logger.debug("os.unshare not available. Skipping network isolation.")
+        return
+    try:
+        # uid/gid は unshare **前** に取得する（unshare 後はマップ空で 65534(nobody) を
+        # 返し・nobody へのマップ書込は EPERM になる・2026-12-01 実測で捕捉）
+        uid = os.getuid()
+        gid = os.getgid()
+        os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNET)
+        with open("/proc/self/setgroups", "w", encoding="utf-8") as f:
+            f.write("deny")
+        with open("/proc/self/gid_map", "w", encoding="utf-8") as f:
+            f.write(f"{gid} {gid} 1")
+        with open("/proc/self/uid_map", "w", encoding="utf-8") as f:
+            f.write(f"{uid} {uid} 1")
+        logger.debug("Network isolation applied (NEWUSER|NEWNET + uid/gid map)")
+    except OSError as e:
+        if enforce:
+            raise
+        logger.warning(f"Failed to apply network isolation: {e}")
+
+
 def _check_forbidden_modules(
     code: str, forbidden_modules: Iterable[str] | None = None
 ) -> None:
@@ -263,6 +299,8 @@ def load_sandbox_policy(policy_path: str | None = None) -> dict[str, Any]:
         },
         "network": {
             "enabled": False,
+            # true で unshare 失敗時に例外（fail-closed）・false は警告継続（fail-open・段階2b）
+            "enforce": False,
             "allowlist": [],
             "denylist": [],
         },

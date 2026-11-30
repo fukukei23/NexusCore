@@ -4,6 +4,7 @@ policy 値接続・forbidden_modules 呼び出し・forbidden_paths 検査の fa
 """
 import os
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -133,6 +134,24 @@ def _exec_policy() -> dict:
         "filesystem": {"forbidden_paths": ["/etc"]},
         "python_runtime": {"forbidden_modules": ["os", "subprocess"]},
     }
+
+
+@contextmanager
+def _sandbox_script(code: str):
+    """子プロセス実行用のスクリプトファイルを tmp に書いて yield する（段階2b）。
+
+    script ファイルの中身は cmd 文字列検査の対象外（既知限界・docstring記載）のため、
+    socket 等の forbidden_modules 語を含むプローブを安全に実行できる。
+    """
+    import tempfile
+
+    fd, path = tempfile.mkstemp(suffix=".py")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(code)
+    try:
+        yield Path(path)
+    finally:
+        os.unlink(path)
 
 
 class TestExecutorPolicyWiring:
@@ -766,3 +785,102 @@ class TestNetworkModuleForbidden:
         )
         assert result.returncode == -1
         assert "Forbidden" in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# 段階2b Task 3: ③network遮断（unshare NEWUSER|NEWNET・2026-11-30実測済み手法）
+# ---------------------------------------------------------------------------
+
+_NET_PROBE_BLOCKED = (
+    "import socket\n"
+    "try:\n"
+    "    socket.create_connection(('93.184.216.34', 80), timeout=3)\n"
+    "    print('CONNECT_OK')\n"
+    "except OSError as e:\n"
+    "    print('CONNECT_NG', e.errno)\n"
+)
+
+
+class TestNetworkIsolation:
+    def test_default_policy_has_network_off(self):
+        from nexuscore.core.sandbox._config import load_sandbox_policy
+
+        policy = load_sandbox_policy()
+        assert policy["network"]["enabled"] is False
+        assert policy["network"]["enforce"] is False
+
+    def test_executor_reads_network_policy(self):
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        policy = _exec_policy()
+        policy["network"] = {"enabled": True, "enforce": True}
+        ex = SandboxExecutor(policy=policy)
+        assert ex.network_enabled is True
+        assert ex.network_enforce is True
+
+    def test_network_isolation_enforce_raises_on_failure(self):
+        # unshare 失敗時・enforce=True は例外（fail-closed）
+        from unittest.mock import patch
+
+        from nexuscore.core.sandbox import _config
+
+        with patch.object(_config.os, "unshare", side_effect=OSError("boom")):
+            with pytest.raises(OSError):
+                _config._apply_network_isolation(enforce=True)
+
+    def test_network_isolation_failopen_continues_on_failure(self):
+        # unshare 失敗時・enforce=False は例外を握って続行（fail-open・既定）
+        from unittest.mock import patch
+
+        from nexuscore.core.sandbox import _config
+
+        with patch.object(_config.os, "unshare", side_effect=OSError("boom")):
+            _config._apply_network_isolation(enforce=False)  # 例外が出ないこと
+
+    def test_network_enabled_blocks_external_connect(self):
+        # ③本体: enabled=True で子の外部接続が遮断される（errno 101=Network unreachable
+        # =「親のネット切れ」とは区別できる・2026-11-30 実測手法）
+        if not hasattr(os, "unshare"):
+            pytest.skip("os.unshare unavailable (non-Linux)")
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        with _sandbox_script(_NET_PROBE_BLOCKED) as script:
+            policy = _exec_policy()
+            policy["network"] = {"enabled": True, "enforce": False}
+            ex = SandboxExecutor(policy=policy)
+            result = ex.run_in_sandbox([sys.executable, str(script)], timeout_sec=30)
+        assert "CONNECT_NG 101" in result.stdout, f"stdout={result.stdout!r}"
+
+    def test_loopback_alive_when_network_enabled(self):
+        # NEWNET 内でも loopback は生きる（ローカルテストサーバ互換）
+        if not hasattr(os, "unshare"):
+            pytest.skip("os.unshare unavailable (non-Linux)")
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        probe = (
+            "import socket\n"
+            "s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
+            "s.bind(('127.0.0.1', 0))\n"
+            "s.close()\n"
+            "print('BIND_OK')\n"
+        )
+        with _sandbox_script(probe) as script:
+            policy = _exec_policy()
+            policy["network"] = {"enabled": True, "enforce": False}
+            ex = SandboxExecutor(policy=policy)
+            result = ex.run_in_sandbox([sys.executable, str(script)], timeout_sec=30)
+        assert "BIND_OK" in result.stdout, f"stdout={result.stdout!r}"
+
+    def test_uid_preserved_with_network_enabled(self):
+        # uid/gid map を元 uid に書くため子の uid 挙動は変わらない（2026-11-30 実測）
+        if not hasattr(os, "unshare"):
+            pytest.skip("os.unshare unavailable (non-Linux)")
+        from nexuscore.core.sandbox_executor import SandboxExecutor
+
+        probe = "import os\nprint('UID', os.getuid())\n"
+        with _sandbox_script(probe) as script:
+            policy = _exec_policy()
+            policy["network"] = {"enabled": True, "enforce": False}
+            ex = SandboxExecutor(policy=policy)
+            result = ex.run_in_sandbox([sys.executable, str(script)], timeout_sec=30)
+        assert f"UID {os.getuid()}" in result.stdout, f"stdout={result.stdout!r}"

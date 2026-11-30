@@ -11,9 +11,13 @@ resource_limits:
   enforce_resource_limits: true # setrlimit 失敗時に例外で実行を止める（⑧fail-closed・段階2a）
 
 network:
-  enabled: false                # 段階1では未接続（LLM API 通信を死なせる恐れ・段階2で判断）
-  allowlist: []                 # enabled=true の場合のみ有効。許可ドメインのリスト。
-  denylist: []                  # 禁止ドメインのリスト（将来用）
+  # 段階2b接続: enabled=true で子を独立した netns へ隔離する
+  # （os.unshare NEWUSER|NEWNET・Linux限定・外部接続は Network unreachable に・loopback は生存）
+  # LLM API 通信は親プロセス側で行われるため sandbox 子の遮断で正規フローは壊れない（2026-11-30 実測）
+  enabled: false
+  enforce: false                # true で unshare 失敗時に例外（fail-closed）・false は警告継続（fail-open）
+  allowlist: []                 # 未接続（将来用）
+  denylist: []                  # 未接続（将来用）
 
 filesystem:
   # allowed_paths / read_only_paths は段階1では未接続（MLR 2026-11-27 MiniMax#6採用・明記）
